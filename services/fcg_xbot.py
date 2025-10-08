@@ -243,7 +243,7 @@ class FCGXBot:
         document = {
             '_id': session_id,
             'session_id': session_id,
-            'processing_status': ProcessingStatus.NEW,
+            'processing_status': ProcessingStatus.NEW.value,
             'created_at': datetime.now(timezone.utc),
             'updated_at': datetime.now(timezone.utc),
 
@@ -289,7 +289,7 @@ class FCGXBot:
         try:
             # Find completed documents that haven't been published
             completed_docs = self.collection.find({
-                'processing_status': ProcessingStatus.COMPLETED,
+                'processing_status': ProcessingStatus.COMPLETED.value,
                 'assessment.brief_summary': {'$exists': True}
             }).limit(self.batch_size)
 
@@ -325,7 +325,7 @@ class FCGXBot:
                                     {'_id': doc['_id']},
                                     {
                                         '$set': {
-                                            'processing_status': ProcessingStatus.PUBLISHED,
+                                            'processing_status': ProcessingStatus.PUBLISHED.value,
                                             'published_at': datetime.now(timezone.utc),
                                             'published_tweet_id': response.data['id'],
                                             'updated_at': datetime.now(timezone.utc)

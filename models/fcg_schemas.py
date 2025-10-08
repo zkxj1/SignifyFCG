@@ -101,9 +101,9 @@ class FCGDocument:
 
     # Input from X Bot
     mention_tweet_id: str
-    original_tweet_id: str
+    original_tweet_id: Optional[str]  # Can be None if not a reply
     mention_author_username: str
-    original_author_username: str
+    original_author_username: Optional[str]  # Can be None if not a reply
     raw_tweet: Dict[str, Any]
     related_tweets: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -111,14 +111,24 @@ class FCGDocument:
     stories: Optional[Stories] = None
     assessment: Optional[Assessment] = None
 
-    # Timestamps
+    # Timestamps (flat structure for XBot compatibility)
     created_at: datetime = field(default_factory=datetime.utcnow)
+    updated_at: datetime = field(default_factory=datetime.utcnow)
     processed_at: Optional[datetime] = None
     published_at: Optional[datetime] = None
 
-    # Error tracking
+    # Publishing info
+    published_tweet_id: Optional[str] = None
+    tweet_id: Optional[str] = None  # Primary tweet ID being fact-checked
+
+    # Error tracking (structured for XBot compatibility)
     error_message: Optional[str] = None
     error_details: Optional[Dict[str, Any]] = None
+    error_tracking: Dict[str, Any] = field(default_factory=lambda: {
+        'has_errors': False,
+        'error_count': 0,
+        'errors': []
+    })
 
     # Locking mechanism for concurrent processing
     locked: bool = False
@@ -138,13 +148,16 @@ class FCGDocument:
             'related_tweets': self.related_tweets,
             'stories': self.stories.to_dict() if self.stories else None,
             'assessment': self.assessment.to_dict() if self.assessment else None,
-            'timestamps': {
-                'created_at': self.created_at,
-                'processed_at': self.processed_at,
-                'published_at': self.published_at
-            },
+            # Flat timestamp structure
+            'created_at': self.created_at,
+            'updated_at': self.updated_at,
+            'processed_at': self.processed_at,
+            'published_at': self.published_at,
+            'published_tweet_id': self.published_tweet_id,
+            'tweet_id': self.tweet_id,
             'error_message': self.error_message,
             'error_details': self.error_details,
+            'error_tracking': self.error_tracking,
             'locked': self.locked,
             'locked_by': self.locked_by,
             'locked_at': self.locked_at
@@ -154,7 +167,7 @@ class FCGDocument:
     @classmethod
     def from_dict(cls, data: Dict) -> 'FCGDocument':
         """Create FCGDocument from MongoDB dict"""
-        # Extract timestamps
+        # Handle both nested timestamps (old) and flat timestamps (new)
         timestamps = data.get('timestamps', {})
 
         # Create Stories object if present
@@ -198,22 +211,34 @@ class FCGDocument:
                 key_findings=a.get('key_findings', [])
             )
 
+        # Default error tracking structure
+        default_error_tracking = {
+            'has_errors': False,
+            'error_count': 0,
+            'errors': []
+        }
+
         return cls(
             session_id=data['session_id'],
             processing_status=ProcessingStatus(data['processing_status']),
             mention_tweet_id=data['mention_tweet_id'],
-            original_tweet_id=data['original_tweet_id'],
+            original_tweet_id=data.get('original_tweet_id'),
             mention_author_username=data['mention_author_username'],
-            original_author_username=data['original_author_username'],
+            original_author_username=data.get('original_author_username'),
             raw_tweet=data['raw_tweet'],
             related_tweets=data.get('related_tweets', []),
             stories=stories,
             assessment=assessment,
-            created_at=timestamps.get('created_at', datetime.utcnow()),
-            processed_at=timestamps.get('processed_at'),
-            published_at=timestamps.get('published_at'),
+            # Support both flat and nested timestamp structures
+            created_at=data.get('created_at') or timestamps.get('created_at', datetime.utcnow()),
+            updated_at=data.get('updated_at', datetime.utcnow()),
+            processed_at=data.get('processed_at') or timestamps.get('processed_at'),
+            published_at=data.get('published_at') or timestamps.get('published_at'),
+            published_tweet_id=data.get('published_tweet_id'),
+            tweet_id=data.get('tweet_id'),
             error_message=data.get('error_message'),
             error_details=data.get('error_details'),
+            error_tracking=data.get('error_tracking', default_error_tracking),
             locked=data.get('locked', False),
             locked_by=data.get('locked_by'),
             locked_at=data.get('locked_at')
@@ -267,8 +292,11 @@ INDEXES = [
     {'keys': [('processing_status', 1)]},
     {'keys': [('mention_tweet_id', 1)]},
     {'keys': [('original_tweet_id', 1)]},
-    {'keys': [('timestamps.created_at', -1)]},
+    {'keys': [('tweet_id', 1)]},  # Primary tweet being fact-checked
+    {'keys': [('created_at', -1)]},  # Flat timestamp structure
+    {'keys': [('updated_at', -1)]},  # For finding recently updated docs
     {'keys': [('locked', 1), ('processing_status', 1)]},  # For claiming documents
+    {'keys': [('published_tweet_id', 1)]},  # For tracking published responses
 ]
 
 

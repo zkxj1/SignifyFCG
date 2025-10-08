@@ -253,7 +253,8 @@ class BaseFCGService(ABC):
                 'stories': stories.to_dict() if stories else None,
                 'assessment': assessment.to_dict() if assessment else None,
                 'processing_status': ProcessingStatus.COMPLETED.value,
-                'timestamps.processed_at': datetime.utcnow(),
+                'processed_at': datetime.utcnow(),
+                'updated_at': datetime.utcnow(),
                 'locked': False,
                 'locked_by': None,
                 'locked_at': None
