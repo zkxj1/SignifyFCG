@@ -46,6 +46,11 @@ logs/*.json
 .env.production
 .env.development
 
+# SSH Keys
+*.pem
+*.key
+id_rsa*
+
 # Testing
 .coverage
 .pytest_cache/

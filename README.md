@@ -94,14 +94,33 @@ All in ONE service, ONE API call, ONE MongoDB collection!
 
 ## 🚀 Deployment
 
+### AWS Server Credentials
+
+**Current Production Server:**
+- **IP Address**: `3.16.173.92`
+- **Region**: US-East-2 (Ohio)
+- **Instance Type**: t3.medium
+- **OS**: Ubuntu 22.04 LTS
+- **User**: ubuntu
+- **SSH Key**: `SignifyKP1.pem` (included in this folder)
+
+**SSH Connection:**
+```bash
+ssh -i SignifyKP1.pem ubuntu@3.16.173.92
+```
+
+**Project Directory on Server:**
+- `/home/ubuntu/signify_fcg` - FCG services (to be deployed)
+- `/home/ubuntu/signify_2.0_repo` - Existing Signify 2.0 installation
+
 ### AWS Deployment
 
 ```bash
-# Copy to server
-scp -r Signify_FCG/ ubuntu@your-server:/home/ubuntu/
+# Copy project to server
+scp -i SignifyKP1.pem -r ../Signify_FCG ubuntu@3.16.173.92:/home/ubuntu/signify_fcg
 
 # SSH to server
-ssh ubuntu@your-server
+ssh -i SignifyKP1.pem ubuntu@3.16.173.92
 
 # Setup and start service
 cd /home/ubuntu/signify_fcg
