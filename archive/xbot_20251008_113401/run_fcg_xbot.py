@@ -2,6 +2,10 @@
 """
 Run script for FCG X Bot
 Starts the X Bot service for mention collection and response publishing
+
+Test mode controlled by environment variables in config/.env:
+  TEST_MODE=true            # Enable test mode
+  TARGET_MENTION_ID=123     # Specific mention (optional, uses earliest if blank)
 """
 
 import os
@@ -59,7 +63,7 @@ async def main():
             logger.error("Please check your config/.env file")
             return 1
 
-        # Initialize and run bot
+        # Initialize and run bot (reads TEST_MODE from environment)
         bot = FCGXBot()
         await bot.run()
 
