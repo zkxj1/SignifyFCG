@@ -14,12 +14,12 @@ ALWAYS connect to the following MCP servers when starting Claude Code sessions:
   ```
 
 ### 2. MongoDB MCP Server
-- **Purpose**: Direct MongoDB database access for Signify 2.0
+- **Purpose**: Direct MongoDB database access for Signify FCG
 - **Status**: Configured and connected
-- **Connection**: MongoDB Atlas cluster (signify_2_0 database)
+- **Connection**: MongoDB Atlas cluster (signify_fcg database)
 - **Configuration Command**:
   ```bash
-  claude mcp add-json mongodb '{"command":"npx","args":["mongo-mcp","mongodb+srv://kj_db_user:hv6KJWnsJ0tz3Wrp@signifynews.quaboim.mongodb.net/signify_2_0?retryWrites=true&w=majority"]}'
+  claude mcp add-json mongodb '{"command":"npx","args":["mongo-mcp","mongodb+srv://kj_db_user:hv6KJWnsJ0tz3Wrp@signifynews.quaboim.mongodb.net/signify_fcg?retryWrites=true&w=majority"]}'
   ```
 
 ### Verification
