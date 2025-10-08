@@ -1,0 +1,83 @@
+# FCG Deployment Configuration
+# AWS deployment settings for Signify FCG services
+
+service:
+  name: signify-fcg-gemini
+  description: Signify Fact Check Gemini Service
+  type: systemd
+
+aws:
+  region: eu-west-2
+  instance:
+    type: t3.medium
+    ami: ami-0eb260c4d5475b901  # Ubuntu 22.04 LTS
+    key_pair: SignifyKP1
+    security_group: sg-signify-fcg
+
+deployment:
+  path: /home/ubuntu/signify_fcg
+  user: ubuntu
+  group: ubuntu
+
+python:
+  version: "3.11"
+  venv_path: /home/ubuntu/signify_fcg/venv
+
+dependencies:
+  - google-generative-ai
+  - pymongo
+  - python-dotenv
+  - aiohttp
+  - Pillow  # For graphic generation
+
+systemd:
+  service_file: /etc/systemd/system/signify-fcg-gemini.service
+  restart_policy: on-failure
+  restart_sec: 10
+
+environment:
+  production:
+    mongodb_uri: "mongodb+srv://kj_db_user:hv6KJWnsJ0tz3Wrp@signifynews.quaboim.mongodb.net/signify_fcg"
+    log_level: WARNING
+    batch_size: 20
+    poll_interval: 3
+
+  staging:
+    mongodb_uri: "mongodb+srv://kj_db_user:hv6KJWnsJ0tz3Wrp@signifynews.quaboim.mongodb.net/signify_fcg_staging"
+    log_level: INFO
+    batch_size: 10
+    poll_interval: 5
+
+monitoring:
+  cloudwatch:
+    enabled: true
+    log_group: /aws/ec2/signify-fcg
+    metrics_namespace: Signify/FCG
+
+  alerts:
+    - name: ServiceDown
+      metric: ProcessRunning
+      threshold: 0
+      period: 300
+
+    - name: HighErrorRate
+      metric: ErrorRate
+      threshold: 0.1
+      period: 600
+
+    - name: LowThroughput
+      metric: DocumentsProcessedPerMinute
+      threshold: 1
+      period: 900
+
+backup:
+  mongodb:
+    enabled: true
+    schedule: "0 2 * * *"  # Daily at 2 AM
+    retention_days: 7
+
+scaling:
+  auto_scaling: false  # Can be enabled later
+  min_instances: 1
+  max_instances: 3
+  target_cpu: 70

@@ -1,0 +1,45 @@
+[Unit]
+Description=Signify FCG Gemini Service
+Documentation=https://github.com/zkxj1/Signify-FCG
+After=network.target mongodb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/signify_fcg
+
+# Environment variables
+EnvironmentFile=/home/ubuntu/signify_fcg/config/.env
+
+# Python virtual environment
+Environment="PATH=/home/ubuntu/signify_fcg/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Start command
+ExecStart=/home/ubuntu/signify_fcg/venv/bin/python /home/ubuntu/signify_fcg/services/fcg_gemini_service.py
+
+# Restart configuration
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+KillSignal=SIGTERM
+
+# Resource limits
+MemoryLimit=2G
+CPUQuota=80%
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcg-gemini
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/home/ubuntu/signify_fcg
+
+[Install]
+WantedBy=multi-user.target

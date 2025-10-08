@@ -1,0 +1,47 @@
+version: '3.8'
+
+services:
+  # FCG Gemini Service - Main fact-checking engine
+  fcg-gemini:
+    build: .
+    container_name: signify-fcg-gemini
+    env_file:
+      - ./config/.env
+    volumes:
+      - ./logs:/home/fcguser/app/logs
+      - ./config:/home/fcguser/app/config:ro
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - fcg-network
+
+  # FCG X Bot - Twitter integration
+  fcg-xbot:
+    build: .
+    container_name: signify-fcg-xbot
+    command: ["python", "-m", "services.fcg_xbot"]
+    env_file:
+      - ./config/.env
+    volumes:
+      - ./logs:/home/fcguser/app/logs
+      - ./config:/home/fcguser/app/config:ro
+    restart: unless-stopped
+    depends_on:
+      - fcg-gemini
+    networks:
+      - fcg-network
+
+networks:
+  fcg-network:
+    driver: bridge
+
+volumes:
+  logs:
+    driver: local
