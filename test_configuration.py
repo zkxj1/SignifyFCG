@@ -132,9 +132,15 @@ def test_x_api_credentials():
     print_header("Testing X API Credentials")
 
     try:
-        # Test OAuth 2.0 Bearer Token
-        bearer_token = os.getenv('X_BEARER_TOKEN')
-        client = tweepy.Client(bearer_token=bearer_token)
+        # Test OAuth 2.0 with full credentials (matches fcg_xbot.py implementation)
+        client = tweepy.Client(
+            bearer_token=os.getenv('X_BEARER_TOKEN'),
+            consumer_key=os.getenv('X_API_KEY'),
+            consumer_secret=os.getenv('X_API_KEY_SECRET'),
+            access_token=os.getenv('X_ACCESS_TOKEN'),
+            access_token_secret=os.getenv('X_ACCESS_TOKEN_SECRET'),
+            wait_on_rate_limit=True
+        )
 
         # Get authenticated user
         me = client.get_me()
@@ -155,7 +161,7 @@ def test_x_api_credentials():
             os.getenv('X_ACCESS_TOKEN'),
             os.getenv('X_ACCESS_TOKEN_SECRET')
         )
-        api = tweepy.API(auth)
+        api = tweepy.API(auth, wait_on_rate_limit=True)
 
         # Verify credentials
         verify = api.verify_credentials()

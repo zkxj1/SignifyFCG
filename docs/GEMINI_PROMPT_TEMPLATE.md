@@ -107,13 +107,13 @@ Based on verification results:
    - 30-49: Several false or misleading claims
    - 0-29: Predominantly false information
 
-2. **Credibility Score** (0-10):
+2. **Credibility Score** (0-100):
    - Based on highest tier source found
-   - Tier 1 source = 9-10
-   - Tier 2 source = 8-9
-   - Tier 3 source = 7-8
-   - Tier 4 source = 5-6
-   - Tier 5 or no sources = 0-5
+   - Tier 1 source = 90-100
+   - Tier 2 source = 80-89
+   - Tier 3 source = 70-79
+   - Tier 4 source = 50-69
+   - Tier 5 or no sources = 0-49
 
 3. **Red Flag Count**: Total manipulation patterns detected
 
@@ -132,7 +132,7 @@ Based on verification results:
 ### STEP 4: RESPONSE FORMATTING
 
 #### A. Brief Summary (MAX 260 CHARACTERS)
-Format: "@{mention_author} @{original_author} [emoji] [Verdict] | [score]/100 | Cred [X]/10 | [X] 🚩"
+Format: "@{mention_author} @{original_author} [emoji] [Verdict] | Factuality: [score]/100 | Credibility: [score]/100 | [X] 🚩"
 
 Emoji guide:
 - ✅ Verified
@@ -205,10 +205,10 @@ List 3-5 most important discoveries:
   },
   "assessment": {
     "factuality_score": 0-100,
-    "credibility_score": 0-10,
+    "credibility_score": 0-100,
     "red_flag_count": number,
     "primary_verdict": "Verified|False|Misleading|Unverifiable|Mixed",
-    "brief_summary": "@{mention_author} @{original_author} [emoji] [verdict] | [score]/100 | Cred [X]/10 | [X] 🚩",
+    "brief_summary": "@{mention_author} @{original_author} [emoji] [verdict] | Factuality: [score]/100 | Credibility: [score]/100 | [X] 🚩",
     "detailed_assessment": "Comprehensive neutral assessment...",
     "confidence_level": "high|medium|low",
     "key_findings": [
@@ -303,13 +303,13 @@ Begin your comprehensive fact-checking analysis now.
 - **30-49**: Several false/misleading claims
 - **0-29**: Predominantly false
 
-#### Credibility Score (0-10)
+#### Credibility Score (0-100)
 - Based on highest tier source found
-- Tier 1 = 9-10
-- Tier 2 = 8-9
-- Tier 3 = 7-8
-- Tier 4 = 5-6
-- Tier 5 = 0-5
+- Tier 1 = 90-100
+- Tier 2 = 80-89
+- Tier 3 = 70-79
+- Tier 4 = 50-69
+- Tier 5 = 0-49
 
 ### 6. **Verdict Categories**
 - ✅ **Verified**: ≥70% claims verified, no major false claims
@@ -322,7 +322,7 @@ Begin your comprehensive fact-checking analysis now.
 
 **Brief Summary** (≤260 characters):
 ```
-@mention_author @original_author ✅ Verified | 85/100 | Cred 9/10 | 2 🚩
+@mention_author @original_author ✅ Verified | Factuality: 85/100 | Credibility: 90/100 | 2 🚩
 ```
 
 **Detailed Assessment**:
@@ -426,10 +426,10 @@ grounding_tool = types.Tool(
   },
   "assessment": {
     "factuality_score": 92,
-    "credibility_score": 9,
+    "credibility_score": 90,
     "red_flag_count": 0,
     "primary_verdict": "Verified",
-    "brief_summary": "@user @author ✅ Verified | 92/100 | Cred 9/10 | 0 🚩",
+    "brief_summary": "@user @author ✅ Verified | Factuality: 92/100 | Credibility: 90/100 | 0 🚩",
     "detailed_assessment": "The claims regarding unemployment statistics have been verified against official Bureau of Labor Statistics data...",
     "confidence_level": "high",
     "key_findings": [

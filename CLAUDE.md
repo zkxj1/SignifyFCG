@@ -39,3 +39,65 @@ This ensures consistent access to both Context7 and MongoDB MCP functionality fo
 - Use MongoDB MCP to update values in the database
 - Use Context7 for researching social media platform APIs (Twitter, Facebook, Instagram, etc.)
 - This project contains FCG (Fact-Checking Gateway) services for Gemini and XBot integration
+- **ALWAYS check README.md** before making infrastructure or deployment changes
+
+## Video Processing Architecture
+
+**Correct Approach (yt-dlp):**
+1. X Bot detects IF video exists (has_videos: true/false), stores tweet URL
+2. Gemini service downloads video from tweet URL using yt-dlp
+3. Video file uploaded to Gemini for multimodal analysis
+4. Temporary video file deleted after upload
+
+**Do NOT:**
+- Extract video URLs from Twitter API responses (fragile, breaks easily)
+- Attempt complex media variant extraction from Twitter API
+- Store video URLs in MongoDB (unnecessary)
+
+**yt-dlp Benefits:**
+- Universal downloader (1000+ platforms: Twitter, YouTube, TikTok, Instagram)
+- Robust and maintained by community
+- Simple tweet URL → video file conversion
+- Proven approach from Signify 2.0
+
+**Implementation:**
+- `services/x_mention_bot.py`: `_detect_media_types()` method
+- `services/gemini_prompt_engine.py`: `_download_video_from_tweet()` method
+- `requirements.txt`: `yt-dlp>=2024.0.0`
+
+## Service Management
+
+**AWS Production Server:**
+- IP: `3.16.173.92`
+- SSH Key: `SignifyFCG.pem` (in project root)
+- Project Dir: `/home/ubuntu/signify_fcg`
+
+**Quick Commands:**
+
+Stop Services:
+```bash
+ssh -i SignifyFCG.pem ubuntu@3.16.173.92 'pkill -f run_x_mention_bot'
+ssh -i SignifyFCG.pem ubuntu@3.16.173.92 'pkill -f fcg_gemini_service'
+```
+
+Start Services:
+```bash
+ssh -i SignifyFCG.pem ubuntu@3.16.173.92 'cd /home/ubuntu/signify_fcg && nohup venv/bin/python3 run_x_mention_bot.py > xbot.log 2>&1 &'
+ssh -i SignifyFCG.pem ubuntu@3.16.173.92 'cd /home/ubuntu/signify_fcg && nohup venv/bin/python3 services/fcg_gemini_service.py > gemini_service.log 2>&1 &'
+```
+
+Check Status:
+```bash
+ssh -i SignifyFCG.pem ubuntu@3.16.173.92 'ps aux | grep -E "run_x_mention_bot|fcg_gemini_service" | grep -v grep'
+```
+
+**See README.md for complete service management documentation.**
+
+## Response Style
+
+- **Always explain your reasoning**: Before taking any action, explain your thought process and reasoning step-by-step
+- **Show your analysis**: When examining code or data, explicitly describe what you're looking for and what you find
+- **Describe your approach**: When solving problems, outline your strategy before implementing it
+- **Be verbose about decisions**: Explain why you chose a particular approach over alternatives
+- **Check existing documentation**: Review README.md and related docs before making changes
+- **Reference Signify 2.0**: Check `/Users/konstantinjanashvili/Signify/Signify_2_0` for proven patterns

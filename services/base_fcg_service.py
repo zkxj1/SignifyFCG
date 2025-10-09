@@ -260,19 +260,29 @@ class BaseFCGService(ABC):
                 'locked_at': None
             }
 
-            self.collection.update_one(
-                {'session_id': session_id},
+            # Atomically update only if we still own the lock
+            result = self.collection.update_one(
+                {
+                    'session_id': session_id,
+                    'locked_by': self.instance_id  # Ensure we still own the lock
+                },
                 {'$set': update_data}
             )
 
-            logger.info(f"✅ Successfully processed document {session_id}")
+            if result.matched_count == 0:
+                logger.warning(f"⚠️ Document {session_id} was released/reclaimed - skipping update")
+            else:
+                logger.info(f"✅ Successfully processed document {session_id}")
 
         except Exception as e:
             logger.error(f"Error processing document {session_id}: {e}", exc_info=True)
 
-            # Update document with error status
-            self.collection.update_one(
-                {'session_id': session_id},
+            # Atomically update error status only if we still own the lock
+            result = self.collection.update_one(
+                {
+                    'session_id': session_id,
+                    'locked_by': self.instance_id  # Ensure we still own the lock
+                },
                 {
                     '$set': {
                         'processing_status': ProcessingStatus.ERROR.value,
@@ -288,6 +298,10 @@ class BaseFCGService(ABC):
                     }
                 }
             )
+
+            if result.matched_count == 0:
+                logger.warning(f"⚠️ Document {session_id} was released/reclaimed - error not recorded")
+
             raise
 
     @abstractmethod

@@ -18,7 +18,7 @@ from services.base_fcg_service import BaseFCGService
 from services.gemini_prompt_engine import GeminiPromptEngine
 from models.fcg_schemas import (
     FCGDocument, Stories, Assessment, Claim,
-    VerificationStatus, ConfidenceLevel
+    VerificationStatus, ConfidenceLevel, COLLECTION_NAME
 )
 
 logger = logging.getLogger(__name__)
@@ -53,6 +53,12 @@ class FCGGeminiService(BaseFCGService):
         self.total_api_calls = 0
         self.total_cost_estimate = 0.0
 
+        # Grounding statistics
+        self.grounding_successful = 0
+        self.grounding_failed = 0
+        self.total_search_queries = 0
+        self.total_web_results = 0
+
         logger.info("FCG_GEMINI service initialized with web search grounding")
 
     async def process_document(
@@ -61,6 +67,7 @@ class FCGGeminiService(BaseFCGService):
     ) -> Tuple[Optional[Stories], Optional[Assessment]]:
         """
         Process a document through the complete Gemini verification workflow.
+        Now supports comprehensive multi-source verification including images, videos, and links.
 
         Args:
             document: FCGDocument to process
@@ -72,36 +79,121 @@ class FCGGeminiService(BaseFCGService):
             session_id = document.session_id
             logger.info(f"Processing session {session_id} with Gemini multi-step verification")
 
-            # Extract tweet content
-            tweet_text = document.raw_tweet.get('text', '')
-            related_tweets = document.related_tweets or []
+            # Check for duplicate content across documents (respond to everyone, but reuse assessments)
+            doc_dict = document.dict() if hasattr(document, 'dict') else document
+            original_tweet_id = doc_dict.get('original_tweet_id') if isinstance(doc_dict, dict) else getattr(document, 'original_tweet_id', None)
 
-            # Estimate and log cost
-            estimated_cost = self.gemini_engine.estimate_cost(tweet_text, related_tweets)
+            if original_tweet_id:
+                # Look for existing assessment for this content
+                existing_doc = self.collection.find_one({
+                    'original_tweet_id': original_tweet_id,
+                    'processing_status': 'completed',
+                    'assessment': {'$exists': True},
+                    'session_id': {'$ne': session_id}  # Exclude current document
+                })
+
+                if existing_doc:
+                    logger.info(f"Found existing assessment for tweet {original_tweet_id} (session: {existing_doc.get('session_id')})")
+                    logger.info(f"Reusing assessment instead of re-verifying (saves API calls)")
+
+                    # Reuse stories and assessment from existing document
+                    existing_stories = existing_doc.get('stories')
+                    existing_assessment = existing_doc.get('assessment')
+
+                    if existing_stories and existing_assessment:
+                        logger.info(f"✅ Reused assessment: {existing_assessment.get('primary_verdict')} | Score: {existing_assessment.get('factuality_score')}")
+                        return (existing_stories, existing_assessment)
+
+            # Get verification content (new comprehensive structure)
+            # Convert document to dict to access new field
+            doc_dict = document.dict() if hasattr(document, 'dict') else document
+            verification_content = doc_dict.get('verification_content') if isinstance(doc_dict, dict) else getattr(document, 'verification_content', None)
+
+            # Fallback to legacy fields for backward compatibility
+            if not verification_content:
+                logger.warning(f"No verification_content found for {session_id}, using legacy fields")
+                tweet_text = document.raw_tweet.get('text', '')
+                related_tweets = document.related_tweets or []
+                verification_content = {
+                    'mention_tweet': {'text': '', 'author_username': document.mention_author_username},
+                    'original_tweet': {'text': tweet_text, 'author_username': document.original_author_username},
+                    'retweet_chain': related_tweets,
+                    'all_media': [],
+                    'all_external_links': [],
+                    'content_summary': {
+                        'has_images': False,
+                        'has_videos': False,
+                        'has_external_links': False,
+                        'has_retweet_chain': bool(related_tweets),
+                        'total_claims_sources': 1 + len(related_tweets)
+                    }
+                }
+
+            # Log content summary
+            content_summary = verification_content.get('content_summary', {})
+            logger.info(
+                f"📊 Content for {session_id}: "
+                f"{content_summary.get('total_claims_sources', 0)} sources, "
+                f"Images: {content_summary.get('has_images', False)}, "
+                f"Videos: {content_summary.get('has_videos', False)}, "
+                f"Links: {content_summary.get('has_external_links', False)}, "
+                f"Retweet chain: {content_summary.get('has_retweet_chain', False)}"
+            )
+
+            # Estimate and log cost (simplified for now)
+            estimated_cost = 0.025  # Rough estimate per document
             self.total_cost_estimate += estimated_cost
             logger.info(f"Estimated cost for session {session_id}: ${estimated_cost:.4f}")
 
             # Process through Gemini multi-step engine
             self.total_api_calls += 1
             result = await self.gemini_engine.process_content(
-                tweet_text=tweet_text,
-                related_tweets=related_tweets,
+                verification_content=verification_content,
                 mention_author=document.mention_author_username,
                 original_author=document.original_author_username
             )
 
             # Parse result into Stories and Assessment objects
             stories = self._parse_stories(result.get('stories', {}))
-            assessment = self._parse_assessment(result.get('assessment', {}))
+
+            # Extract grounding metadata and add to assessment data
+            assessment_data = result.get('assessment', {})
+            if 'grounding_metadata' in result:
+                assessment_data['grounding_metadata'] = result['grounding_metadata']
+
+            assessment = self._parse_assessment(assessment_data)
 
             # Update statistics
             if stories:
                 self.total_claims_processed += len(stories.claims)
 
+            # Track grounding statistics and handle failures
+            grounding_status = result.get('grounding_status', {})
+            grounding_errors = grounding_status.get('errors', [])
+
+            if grounding_status.get('grounded', False):
+                self.grounding_successful += 1
+                # Extract grounding metadata for stats
+                grounding_meta = result.get('grounding_metadata', {})
+                self.total_search_queries += len(grounding_meta.get('search_queries', []))
+                self.total_web_results += len(grounding_meta.get('web_results', []))
+
+                # Log warning if retry was needed
+                if grounding_status.get('retry_attempted', False):
+                    logger.warning(f"⚠️ Session {session_id}: Grounding succeeded after retry")
+            else:
+                self.grounding_failed += 1
+                error_msg = f"Grounding FAILED after {len(grounding_errors)} attempts - response may lack real-time sources"
+                logger.error(f"❌ Session {session_id}: {error_msg}")
+
+                # Log grounding failure to document error tracking
+                await self._log_grounding_failure(document, grounding_errors)
+
             logger.info(
                 f"✅ Completed verification for {session_id}: "
                 f"{len(stories.claims) if stories else 0} claims processed, "
-                f"verdict: {assessment.primary_verdict if assessment else 'unknown'}"
+                f"verdict: {assessment.primary_verdict if assessment else 'unknown'}, "
+                f"grounded: {grounding_status.get('grounded', False)}"
             )
 
             return stories, assessment
@@ -204,7 +296,8 @@ class FCGGeminiService(BaseFCGService):
                 detailed_assessment=assessment_data.get('detailed_assessment', ''),
                 confidence_level=confidence_level,
                 graphic_data=assessment_data.get('graphic_data'),
-                key_findings=assessment_data.get('key_findings', [])
+                key_findings=assessment_data.get('key_findings', []),
+                grounding_metadata=assessment_data.get('grounding_metadata')
             )
 
             return assessment
@@ -218,6 +311,61 @@ class FCGGeminiService(BaseFCGService):
         import uuid
         return str(uuid.uuid4())[:8]
 
+    async def _log_grounding_failure(
+        self,
+        document: FCGDocument,
+        grounding_errors: List[Dict[str, Any]]
+    ) -> None:
+        """
+        Log grounding failures to document error tracking.
+
+        Args:
+            document: The FCGDocument being processed
+            grounding_errors: List of grounding error details
+        """
+        try:
+            session_id = document.session_id
+
+            # Build comprehensive error message
+            error_details = {
+                'error_type': 'grounding_failure',
+                'session_id': session_id,
+                'attempts': len(grounding_errors),
+                'failures': grounding_errors,
+                'timestamp': datetime.now().isoformat(),
+                'impact': 'Verification may rely on training data instead of real-time web sources'
+            }
+
+            # Update document error tracking in MongoDB
+            update_result = self.collection.update_one(
+                {'session_id': session_id},
+                {
+                    '$set': {
+                        'error_tracking.has_errors': True,
+                        'updated_at': datetime.now()
+                    },
+                    '$inc': {
+                        'error_tracking.error_count': 1
+                    },
+                    '$push': {
+                        'error_tracking.errors': {
+                            'type': 'grounding_failure',
+                            'message': f"Web search grounding failed after {len(grounding_errors)} attempts",
+                            'details': error_details,
+                            'timestamp': datetime.now()
+                        }
+                    }
+                }
+            )
+
+            if update_result.modified_count > 0:
+                logger.info(f"📝 Grounding failure logged to error_tracking for session {session_id}")
+            else:
+                logger.warning(f"⚠️ Failed to log grounding error to MongoDB for session {session_id}")
+
+        except Exception as e:
+            logger.error(f"Error logging grounding failure: {e}")
+
     def get_statistics(self) -> Dict[str, Any]:
         """
         Get extended statistics including Gemini-specific metrics.
@@ -228,6 +376,12 @@ class FCGGeminiService(BaseFCGService):
         base_stats = super().get_statistics()
 
         # Add Gemini-specific stats
+        total_grounding_attempts = self.grounding_successful + self.grounding_failed
+        grounding_success_rate = (
+            (self.grounding_successful / total_grounding_attempts * 100)
+            if total_grounding_attempts > 0 else 0
+        )
+
         base_stats.update({
             'total_claims_processed': self.total_claims_processed,
             'total_api_calls': self.total_api_calls,
@@ -241,7 +395,24 @@ class FCGGeminiService(BaseFCGService):
                 self.total_claims_processed / self.documents_processed
                 if self.documents_processed > 0 else 0,
                 1
-            )
+            ),
+            'grounding_statistics': {
+                'successful': self.grounding_successful,
+                'failed': self.grounding_failed,
+                'success_rate': round(grounding_success_rate, 1),
+                'total_search_queries': self.total_search_queries,
+                'total_web_results': self.total_web_results,
+                'avg_queries_per_verification': round(
+                    self.total_search_queries / self.grounding_successful
+                    if self.grounding_successful > 0 else 0,
+                    1
+                ),
+                'avg_results_per_verification': round(
+                    self.total_web_results / self.grounding_successful
+                    if self.grounding_successful > 0 else 0,
+                    1
+                )
+            }
         })
 
         return base_stats
@@ -320,6 +491,10 @@ async def main():
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
     )
 
+    # Load environment variables
+    from dotenv import load_dotenv
+    load_dotenv('config/.env')
+
     logger.info("Starting FCG_GEMINI Service...")
 
     # Check for API key
@@ -358,7 +533,3 @@ async def main():
 if __name__ == "__main__":
     # For testing the service directly
     asyncio.run(main())
-
-
-# Import for external use
-from models.fcg_schemas import COLLECTION_NAME

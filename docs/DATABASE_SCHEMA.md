@@ -62,7 +62,7 @@ Main collection for the FCG processing pipeline. Stores documents from mention i
 
   "assessment": {
     "factuality_score": "int",           // 0-100
-    "credibility_score": "int",          // 0-10
+    "credibility_score": "int",          // 0-100
     "red_flag_count": "int",
     "primary_verdict": "string",         // Verified, False, Misleading, Unverifiable
     "brief_summary": "string",           // Max 260 chars for X/Twitter

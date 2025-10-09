@@ -65,12 +65,21 @@ class XMentionBot:
         # FCG Pipeline collection
         self.pipeline_collection = self.db['signify_fcg_pipeline']
 
+        # Rate Limiting collection
+        self.rate_limit_collection = self.db['user_rate_limits']
+        # Create index for efficient lookups
+        self.rate_limit_collection.create_index([
+            ('user_id', 1),
+            ('date', 1)
+        ], unique=True)
+
         # Tracking
         self.last_mention_id = self._get_last_mention_id()
 
         # Statistics
         self.mentions_collected = 0
         self.related_tweets_fetched = 0
+        self.rate_limited_users = 0
 
         logger.info(f"X Mention Bot initialized for @{self.bot_username}")
         logger.info(f"Bot User ID: {self.bot_user_id}")
@@ -102,6 +111,114 @@ class XMentionBot:
         except Exception as e:
             logger.error(f"Failed to initialize X client: {e}")
             raise
+
+    def _check_and_update_rate_limit(self, user_id: str, username: str) -> tuple[bool, int]:
+        """
+        Check if user has exceeded daily rate limit and update count.
+        Returns: (is_within_limit, current_count)
+
+        Whitelisted users (founders/admins) bypass rate limiting.
+        """
+        # Whitelist: Founders and admin accounts (unlimited testing)
+        whitelisted_users = ['kotikj', 'SignifyNews']
+
+        if username.lower() in [u.lower() for u in whitelisted_users]:
+            logger.info(f"✅ Whitelisted user @{username} - bypassing rate limit")
+            return True, 0
+
+        try:
+            # Get today's date (UTC)
+            today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+
+            # Find or create rate limit document for user + date
+            rate_doc = self.rate_limit_collection.find_one({
+                'user_id': str(user_id),
+                'date': today
+            })
+
+            if rate_doc:
+                current_count = rate_doc.get('mention_count', 0)
+
+                # Check if limit exceeded
+                if current_count >= 10:
+                    logger.warning(f"Rate limit exceeded for @{username} (ID: {user_id}): {current_count}/10 mentions today")
+                    return False, current_count
+
+                # Increment count
+                self.rate_limit_collection.update_one(
+                    {'_id': rate_doc['_id']},
+                    {
+                        '$inc': {'mention_count': 1},
+                        '$set': {'updated_at': datetime.utcnow()}
+                    }
+                )
+                logger.info(f"Rate limit updated for @{username}: {current_count + 1}/10 mentions today")
+                return True, current_count + 1
+            else:
+                # Create new rate limit document
+                self.rate_limit_collection.insert_one({
+                    'user_id': str(user_id),
+                    'username': username,
+                    'date': today,
+                    'mention_count': 1,
+                    'created_at': datetime.utcnow(),
+                    'updated_at': datetime.utcnow()
+                })
+                logger.info(f"Rate limit initialized for @{username}: 1/10 mentions today")
+                return True, 1
+
+        except Exception as e:
+            logger.error(f"Error checking rate limit for user {user_id}: {e}")
+            # On error, allow the mention (fail open)
+            return True, 0
+
+    def _create_rate_limit_exceeded_document(self, mention_data: Dict) -> bool:
+        """
+        Create a special pipeline document for rate limit exceeded response.
+        """
+        try:
+            tweet = mention_data['tweet']
+            author = mention_data['author']
+
+            # Build mention tweet URL
+            mention_author_username = author.username if author else 'unknown'
+            mention_tweet_url = f"https://x.com/{mention_author_username}/status/{tweet.id}"
+
+            # Create session_id
+            timestamp = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+            session_id = f"{tweet.id}_{timestamp}_rate_limited"
+
+            # Create document with rate limit exceeded response
+            document = {
+                'session_id': session_id,
+                'processing_status': 'rate_limited',  # Special status
+                'mention_tweet_id': str(tweet.id),
+                'mention_author_username': mention_author_username,
+                'mention_author_id': str(tweet.author_id),
+                'raw_tweet': {
+                    'text': tweet.text,
+                    'author_username': mention_author_username,
+                    'mention_tweet_url': mention_tweet_url,
+                    'created_at': tweet.created_at.isoformat() if hasattr(tweet, 'created_at') and tweet.created_at else None
+                },
+                'rate_limit_response': {
+                    'message': f"@{mention_author_username} You have exceeded your daily verification limit (10 mentions per day). Please try again tomorrow.",
+                    'exceeded_at': datetime.utcnow(),
+                    'limit': 10
+                },
+                'created_at': datetime.utcnow(),
+                'updated_at': datetime.utcnow()
+            }
+
+            # Insert into MongoDB
+            self.pipeline_collection.insert_one(document)
+            self.rate_limited_users += 1
+            logger.info(f"⚠️ Created rate limit exceeded document for @{mention_author_username}: {session_id}")
+            return True
+
+        except Exception as e:
+            logger.error(f"Error creating rate limit document: {e}")
+            return False
 
     def _get_last_mention_id(self) -> Optional[str]:
         """
@@ -150,6 +267,46 @@ class XMentionBot:
                             'description': url_entity.get('description')
                         })
         return urls
+
+    def _detect_media_types(self, tweet, includes: Dict) -> Dict:
+        """
+        Detect what types of media exist in a tweet.
+        We don't extract URLs - yt-dlp will handle that.
+        Just detect IF media exists and what types.
+        """
+        has_images = False
+        has_videos = False
+        media_count = 0
+
+        if includes and 'media' in includes:
+            if hasattr(tweet, 'attachments') and tweet.attachments:
+                media_keys = tweet.attachments.get('media_keys', [])
+                for media_key in media_keys:
+                    for media in includes['media']:
+                        if media.media_key == media_key:
+                            media_count += 1
+                            if media.type == 'photo':
+                                has_images = True
+                            elif media.type in ['video', 'animated_gif']:
+                                has_videos = True
+
+        return {
+            'has_images': has_images,
+            'has_videos': has_videos,
+            'total_media_items': media_count
+        }
+
+    def _build_external_links_array(self, embedded_urls: List[Dict]) -> List[Dict]:
+        """Build standardized external links array"""
+        return [
+            {
+                'url': url.get('url') if isinstance(url, dict) else url,
+                'display_url': url.get('display_url') if isinstance(url, dict) else None,
+                'title': url.get('title') if isinstance(url, dict) else None,
+                'description': url.get('description') if isinstance(url, dict) else None
+            }
+            for url in embedded_urls
+        ]
 
     def _extract_tweet_id_from_url(self, url: str) -> Optional[str]:
         """Extract tweet ID from X/Twitter URL"""
@@ -227,6 +384,82 @@ class XMentionBot:
             logger.error(f"Error fetching tweet {tweet_id}: {e}")
             return None
 
+    async def _fetch_tweets_batch(self, tweet_ids: List[str]) -> List[Dict]:
+        """
+        Fetch multiple tweets in ONE API call (up to 100 tweets)
+        This is MUCH more efficient than calling get_tweet() for each ID
+        """
+        if not tweet_ids:
+            return []
+
+        try:
+            # Batch fetch (max 100 at a time)
+            batch_size = 100
+            all_tweets = []
+
+            for i in range(0, len(tweet_ids), batch_size):
+                batch_ids = tweet_ids[i:i + batch_size]
+
+                response = self.client.get_tweets(
+                    ids=batch_ids,
+                    tweet_fields=['text', 'author_id', 'created_at', 'entities', 'attachments'],
+                    expansions=['author_id', 'attachments.media_keys'],
+                    media_fields=['url', 'type', 'variants'],
+                    user_fields=['username']
+                )
+
+                if not response or not response.data:
+                    continue
+
+                # Process each tweet in the batch
+                for tweet in response.data:
+                    # Get author username
+                    author_username = 'unknown'
+                    if response.includes and 'users' in response.includes:
+                        for user in response.includes['users']:
+                            if user.id == tweet.author_id:
+                                author_username = user.username
+                                break
+
+                    # Extract media URLs
+                    media_urls = []
+                    if response.includes and 'media' in response.includes:
+                        if hasattr(tweet, 'attachments') and tweet.attachments and 'media_keys' in tweet.attachments:
+                            for media_key in tweet.attachments['media_keys']:
+                                for media in response.includes['media']:
+                                    if media.media_key == media_key:
+                                        if media.type == 'photo':
+                                            media_urls.append(media.url if hasattr(media, 'url') else None)
+                                        elif media.type in ['video', 'animated_gif']:
+                                            if hasattr(media, 'variants'):
+                                                best_variant = None
+                                                for variant in media.variants:
+                                                    if getattr(variant, 'content_type', '') == 'video/mp4':
+                                                        bit_rate = getattr(variant, 'bit_rate', 0)
+                                                        if not best_variant or bit_rate > best_variant.get('bit_rate', 0):
+                                                            best_variant = {'url': variant.url, 'bit_rate': bit_rate}
+                                                if best_variant:
+                                                    media_urls.append(best_variant['url'])
+
+                    # Extract embedded URLs
+                    embedded_urls = self._extract_urls(tweet)
+
+                    all_tweets.append({
+                        'tweet_id': str(tweet.id),
+                        'tweet_url': f"https://x.com/{author_username}/status/{tweet.id}",
+                        'text': tweet.text if hasattr(tweet, 'text') else '',
+                        'author_username': author_username,
+                        'media_urls': [url for url in media_urls if url],
+                        'embedded_urls': embedded_urls,
+                        'created_at': tweet.created_at.isoformat() if hasattr(tweet, 'created_at') and tweet.created_at else None
+                    })
+
+            return all_tweets
+
+        except Exception as e:
+            logger.error(f"Error batch fetching tweets: {e}")
+            return []
+
     async def _fetch_related_tweets_recursive(
         self,
         embedded_urls: List[Dict],
@@ -236,7 +469,7 @@ class XMentionBot:
     ) -> List[Dict]:
         """
         Recursively fetch related tweets from embedded URLs (up to 3 levels deep)
-        Returns list of tweet dicts with depth level
+        NOW USES BATCH FETCHING - ONE API call per level instead of one per tweet!
 
         Args:
             embedded_urls: List of URL entities to check for tweet links
@@ -250,38 +483,37 @@ class XMentionBot:
         if fetched_ids is None:
             fetched_ids = set()
 
-        related_tweets = []
-
+        # OPTIMIZATION: Collect all tweet IDs at this level first
+        tweet_ids_to_fetch = []
         for url_entity in embedded_urls:
             url = url_entity.get('url') or url_entity.get('unwound_url')
             if not url:
                 continue
 
-            # Check if this is a tweet URL
             tweet_id = self._extract_tweet_id_from_url(url)
-            if not tweet_id:
+            if not tweet_id or tweet_id in fetched_ids:
                 continue
 
-            # Skip if already fetched (prevents circular references)
-            if tweet_id in fetched_ids:
-                logger.debug(f"  {'  ' * depth}└─ Skipping duplicate (depth {depth + 1}): {tweet_id}")
-                continue
-
-            # Mark as fetched BEFORE API call
             fetched_ids.add(tweet_id)
+            tweet_ids_to_fetch.append(tweet_id)
 
-            # Fetch the tweet
-            tweet_data = await self._fetch_tweet_by_id(tweet_id)
-            if not tweet_data:
-                continue
+        if not tweet_ids_to_fetch:
+            return []
 
-            # Add depth level and URL
+        # BATCH FETCH: Get all tweets at this level in ONE API call
+        logger.info(f"  {'  ' * depth}└─ Batch fetching {len(tweet_ids_to_fetch)} related tweet(s) at depth {depth + 1}")
+        tweets_data = await self._fetch_tweets_batch(tweet_ids_to_fetch)
+
+        if not tweets_data:
+            return []
+
+        related_tweets = []
+        for tweet_data in tweets_data:
             tweet_data['depth'] = depth + 1
             related_tweets.append(tweet_data)
+            logger.info(f"  {'  ' * depth}  ├─ Fetched: {tweet_data['tweet_id']}")
 
-            logger.info(f"  {'  ' * depth}└─ Fetched related tweet (depth {depth + 1}): {tweet_id}")
-
-            # Recursively fetch related tweets from this tweet
+            # Recursively fetch next level if there are embedded URLs
             if tweet_data.get('embedded_urls'):
                 nested_tweets = await self._fetch_related_tweets_recursive(
                     tweet_data['embedded_urls'],
@@ -316,13 +548,19 @@ class XMentionBot:
                     return []
             else:
                 # NORMAL MODE: Get mentions from notifications timeline
+                # IMPORTANT: Use expansions to get all data in ONE API call
                 params = {
                     'id': self.bot_user_id,
                     'max_results': 100,  # Get as many as possible (max 100 per request)
                     'tweet_fields': ['id', 'text', 'author_id', 'created_at', 'conversation_id',
                                    'referenced_tweets', 'attachments', 'entities'],
-                    'expansions': ['author_id', 'referenced_tweets.id', 'referenced_tweets.id.author_id',
-                                 'attachments.media_keys', 'referenced_tweets.id.attachments.media_keys'],
+                    'expansions': [
+                        'author_id',
+                        'referenced_tweets.id',
+                        'referenced_tweets.id.author_id',
+                        'attachments.media_keys',
+                        'referenced_tweets.id.attachments.media_keys'
+                    ],
                     'user_fields': ['username', 'name'],
                     'media_fields': ['url', 'type', 'duration_ms', 'height', 'width', 'preview_image_url', 'variants']
                 }
@@ -417,11 +655,23 @@ class XMentionBot:
         """
         Create a document in signify_fcg_pipeline with status='new'
         Stores mention tweet URL and original tweet URLs (up to 3 deep)
+        Includes rate limiting check (max 10 mentions per user per day)
         """
         try:
             tweet = mention_data['tweet']
             author = mention_data['author']
             referenced_tweet = mention_data.get('referenced_tweet')
+
+            # Check rate limit for the mention author
+            author_username = author.username if author else 'unknown'
+            author_id = str(tweet.author_id)
+
+            is_within_limit, current_count = self._check_and_update_rate_limit(author_id, author_username)
+
+            # If rate limit exceeded, create special document and return
+            if not is_within_limit:
+                logger.warning(f"📛 Rate limit exceeded for @{author_username} - creating rate limit response")
+                return self._create_rate_limit_exceeded_document(mention_data)
 
             # Build mention tweet URL
             mention_author_username = author.username if author else 'unknown'
@@ -507,7 +757,45 @@ class XMentionBot:
             timestamp = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
             session_id = f"{tweet.id}_{timestamp}"
 
-            # Build raw_tweet structure
+            # Detect media in original tweet (for yt-dlp download later)
+            includes = mention_data.get('includes', {})
+            media_detection = {}
+            if referenced_tweet:
+                media_detection = self._detect_media_types(referenced_tweet, includes)
+            elif not tweet.referenced_tweets:
+                media_detection = self._detect_media_types(tweet, includes)
+            else:
+                media_detection = {'has_images': False, 'has_videos': False, 'total_media_items': 0}
+
+            # Build verification_content structure
+            verification_content = {
+                'mention_tweet': {
+                    'text': tweet.text,
+                    'author_username': mention_author_username,
+                    'tweet_id': str(tweet.id),
+                    'tweet_url': mention_tweet_url,
+                    'created_at': tweet.created_at.isoformat() if hasattr(tweet, 'created_at') and tweet.created_at else None
+                },
+                'original_tweet': {
+                    'text': original_tweet_text,
+                    'author_username': original_author_username,
+                    'tweet_id': original_tweet_id,
+                    'tweet_url': f"https://x.com/{original_author_username}/status/{original_tweet_id}" if original_author_username != 'unknown' else f"https://x.com/i/status/{original_tweet_id}",
+                    'created_at': referenced_tweet.created_at.isoformat() if referenced_tweet and hasattr(referenced_tweet, 'created_at') else None
+                },
+                'retweet_chain': related_tweets,
+                'all_external_links': self._build_external_links_array(embedded_urls),
+                'content_summary': {
+                    'has_images': media_detection.get('has_images', False),
+                    'has_videos': media_detection.get('has_videos', False),
+                    'has_external_links': len(embedded_urls) > 0,
+                    'has_retweet_chain': len(related_tweets) > 0,
+                    'total_claims_sources': 1 + len(related_tweets),
+                    'total_media_items': media_detection.get('total_media_items', 0)
+                }
+            }
+
+            # Build raw_tweet structure (for backwards compatibility)
             raw_tweet = {
                 'text': original_tweet_text,
                 'author_username': original_author_username,
@@ -527,6 +815,7 @@ class XMentionBot:
                 'mention_author_username': mention_author_username,
                 'original_author_username': original_author_username,
                 'raw_tweet': raw_tweet,
+                'verification_content': verification_content,  # NEW: Complete content structure for Gemini
                 'related_tweets': related_tweets,  # Full tweet data for related tweets
                 'tweet_id': original_tweet_id,  # For backwards compatibility
                 'created_at': datetime.utcnow(),
@@ -582,6 +871,7 @@ class XMentionBot:
                     logger.info(f"📊 Statistics:")
                     logger.info(f"   Mentions collected: {self.mentions_collected}")
                     logger.info(f"   Related tweets fetched: {self.related_tweets_fetched}")
+                    logger.info(f"   Rate limited users: {self.rate_limited_users}")
                     break
 
                 # Log statistics
@@ -589,6 +879,7 @@ class XMentionBot:
                     logger.info(f"📊 Session statistics:")
                     logger.info(f"   Mentions collected: {self.mentions_collected}")
                     logger.info(f"   Related tweets fetched: {self.related_tweets_fetched}")
+                    logger.info(f"   Rate limited users: {self.rate_limited_users}")
 
                 # Wait before next poll
                 await asyncio.sleep(poll_interval)

@@ -53,7 +53,9 @@ class GeminiPromptEngine:
         if types:  # New SDK format
             self.client = genai.Client()
             self.model_name = model_name
-            # Configure Google Search grounding
+            # Configure Google Search grounding (basic version)
+            # Note: google_search_retrieval requires Vertex AI
+            # Using google_search for Gemini API with paid account
             self.grounding_tool = types.Tool(
                 google_search=types.GoogleSearch()
             )
@@ -70,33 +72,115 @@ class GeminiPromptEngine:
 
     def build_multi_step_prompt(
         self,
-        tweet_text: str,
-        related_tweets: List[Dict],
+        verification_content: Dict[str, Any],
         mention_author: str,
         original_author: str
     ) -> str:
         """
-        Build the comprehensive multi-step prompt for Gemini.
+        Build the comprehensive multi-step prompt for Gemini with support for
+        multiple content types: text, images, videos, external links, and retweet chains.
 
         Args:
-            tweet_text: Main tweet text to verify
-            related_tweets: List of related tweets
+            verification_content: Comprehensive content structure from X Bot containing:
+                - mention_tweet: The tweet tagging @SignifyNews
+                - original_tweet: The tweet being replied to (if any)
+                - retweet_chain: Chain of retweets up to 3 levels deep
+                - all_media: All images, videos, audio from all tweets
+                - all_external_links: All external links from all tweets
+                - content_summary: Flags for content types present
             mention_author: Username who mentioned @SignifyNews
             original_author: Author of the original tweet
 
         Returns:
             Complete multi-step prompt string
         """
-        # Format related tweets if any
-        related_tweets_text = ""
-        if related_tweets:
-            related_tweets_text = "\n\n## RELATED TWEETS:\n"
-            for i, tweet in enumerate(related_tweets, 1):
-                related_tweets_text += f"""
-### Related Tweet {i} (Depth {tweet.get('depth', 1)}):
+        content_summary = verification_content.get('content_summary', {})
+
+        # Build comprehensive content section
+        content_section = "## CONTENT TO VERIFY:\n\n"
+
+        # 1. Mention Tweet Context
+        mention_tweet = verification_content.get('mention_tweet', {})
+        if mention_tweet:
+            content_section += f"""### MENTION TWEET (User Request):
+- Author: @{mention_tweet.get('author_username', mention_author)}
+- Text: "{mention_tweet.get('text', '')}"
+- Purpose: User asking for fact-check verification
+- Additional Context: Any specific concerns or questions from the user
+
+"""
+
+        # 2. Original Tweet (Primary Verification Target)
+        original_tweet = verification_content.get('original_tweet', {})
+        if original_tweet:
+            content_section += f"""### ORIGINAL TWEET (Primary Target):
+- Author: @{original_tweet.get('author_username', original_author)}
+- Text: "{original_tweet.get('text', '')}"
+- Created: {original_tweet.get('created_at', 'unknown')}
+- **This is the main content to verify**
+
+"""
+
+        # 3. Retweet Chain (if exists)
+        retweet_chain = verification_content.get('retweet_chain', [])
+        if retweet_chain:
+            content_section += f"### RETWEET CHAIN ({len(retweet_chain)} levels deep):\n"
+            content_section += "**IMPORTANT**: For retweet chains, trace back to the ORIGINAL source and verify that content.\n\n"
+            for i, tweet in enumerate(retweet_chain, 1):
+                content_section += f"""**Level {i} Tweet**:
 - Author: @{tweet.get('author_username', 'unknown')}
-- Text: {tweet.get('text', '')}
+- Text: "{tweet.get('text', '')}"
 - Created: {tweet.get('created_at', 'unknown')}
+
+"""
+
+        # 4. Media Content (Images, Videos, Audio)
+        all_media = verification_content.get('all_media', [])
+        if all_media:
+            content_section += f"\n### MEDIA CONTENT ({len(all_media)} items):\n"
+            content_section += "**CRITICAL**: The following media files have been uploaded to you:\n"
+            content_section += "- **ANALYZE THE ACTUAL IMAGES/VIDEOS** submitted with this request\n"
+            content_section += "- Extract ALL visible text, claims, and assertions from the media\n"
+            content_section += "- For videos: Extract speech, captions, on-screen text\n"
+            content_section += "- Check for signs of manipulation, deepfakes, AI generation\n"
+            content_section += "- Verify media authenticity using reverse image search\n"
+            content_section += "- For videos/audio: Extract transcript and verify claims\n"
+            content_section += "- Check for signs of manipulation, AI generation, or falsification\n\n"
+
+            for i, media in enumerate(all_media, 1):
+                media_type = media.get('media_type', 'unknown')
+                content_section += f"""**Media {i}** ({media_type}):
+- Source Tweet: {media.get('source_tweet_id')} by @{media.get('source_author')}
+- Type: {media_type}
+- URL: {media.get('url') or media.get('preview_image_url', 'N/A')}
+"""
+                if media_type == 'photo':
+                    content_section += "- **Action Required**: Extract any text/claims visible in the image\n"
+                    content_section += "- **Action Required**: Reverse image search to verify authenticity (check if altered/fake/AI-generated)\n"
+                elif media_type in ['video', 'animated_gif']:
+                    content_section += f"- Duration: {media.get('duration_ms', 0) / 1000:.1f} seconds\n"
+                    content_section += "- **Action Required**: Extract audio/visual claims from video content\n"
+                    content_section += "- **Action Required**: Verify video hasn't been doctored or taken out of context\n"
+                content_section += "\n"
+
+        # 5. External Links
+        all_external_links = verification_content.get('all_external_links', [])
+        if all_external_links:
+            content_section += f"\n### EXTERNAL LINKS ({len(all_external_links)}):\n"
+            content_section += "**LINK VERIFICATION REQUIRED**: For each external link:\n"
+            content_section += "- Follow the link and extract claims from the linked content\n"
+            content_section += "- Verify the source credibility\n"
+            content_section += "- Check if the link supports or contradicts the tweet's claims\n\n"
+
+            for i, link in enumerate(all_external_links, 1):
+                content_section += f"""**Link {i}**:
+- Source Tweet: {link.get('source_tweet_id')} by @{link.get('source_author')}
+- URL: {link.get('expanded_url')}
+- Display: {link.get('display_url')}
+- Title: {link.get('title', 'N/A')}
+- Description: {link.get('description', 'N/A')}
+- **Action Required**: Access this URL and extract/verify claims from the linked content
+
 """
 
         prompt = f"""You are Signify's advanced fact-checking AI system. You will process this social media content through a comprehensive verification workflow using Google Search grounding to find current, authoritative sources.
@@ -105,31 +189,64 @@ class GeminiPromptEngine:
 - User @{mention_author} has asked us to verify content from @{original_author}
 - You have access to Google Search to find real-time information
 - Your response must be neutral, professional, and evidence-based
+- **Content includes**: {content_summary.get('total_claims_sources', 0)} sources, Images: {content_summary.get('has_images', False)}, Videos: {content_summary.get('has_videos', False)}, External Links: {content_summary.get('has_external_links', False)}, Retweet Chain: {content_summary.get('has_retweet_chain', False)}
 
-## ORIGINAL CONTENT TO VERIFY:
-"{tweet_text}"
-{related_tweets_text}
+{content_section}
 
 ## YOUR MULTI-STEP VERIFICATION WORKFLOW:
 
-### STEP 1: CLAIM EXTRACTION AND CATEGORIZATION
-Extract ALL verifiable claims from the content above. For each claim:
-1. Identify the exact claim text
-2. Categorize the claim type:
-   - factual: Statements of fact that can be verified
-   - statistical: Numerical claims, percentages, data
-   - quote: Attributed statements to specific people
-   - prediction: Claims about future events
-   - opinion: Subjective statements (note but don't verify)
-   - prescriptive: Recommendations or calls to action
-3. Assign priority (1-10) based on:
+### STEP 1: COMPREHENSIVE CLAIM EXTRACTION FROM ALL SOURCES
+Extract ALL verifiable claims from ALL content sources above:
+1. **From Mention Tweet**: Any specific questions or concerns from the user
+2. **From Original Tweet**: Primary claims to verify
+3. **From Retweet Chain**: Claims from each level (trace to original source)
+4. **From Images**: Extract any text, visual claims, or assertions visible in images
+5. **From Videos/Audio**: Extract transcript claims and audio assertions
+6. **From External Links**: Claims from linked articles, websites, or media
+
+For each claim extracted:
+- Identify the exact claim text
+- Note the source (mention/original/retweet_level_X/image_X/video_X/link_X)
+- Categorize the claim type:
+  * factual: Statements of fact that can be verified
+  * statistical: Numerical claims, percentages, data
+  * quote: Attributed statements to specific people
+  * prediction: Claims about future events
+  * opinion: Subjective statements (note but don't verify)
+  * prescriptive: Recommendations or calls to action
+  * visual: Claims from images or videos
+  * linked: Claims from external URLs
+
+### STEP 1.5: IDENTIFY CORE VS DUPLICATE CLAIMS
+**CRITICAL**: After extracting all claims:
+1. **Group duplicate claims**: Identify claims that say the same thing across different sources
+   - Example: Original tweet says "X happened" and retweet says "X happened" = DUPLICATE
+   - Example: Image shows "Y is true" and tweet text says "Y is true" = DUPLICATE
+
+2. **Identify CORE claims**: Claims that are central to the original tweet's main message
+   - Core claims are essential to understanding the post's primary assertion
+   - Mark core claims with `is_core: true`
+
+3. **Flag all duplicates**: For duplicate claims across sources:
+   - Mark all except one as `is_duplicate: true`
+   - Reference the primary claim ID: `duplicate_of: "claim_id"`
+   - **ONLY VERIFY ONE** instance of duplicate claims
+
+4. **Assign priority** (1-10) to NON-DUPLICATE claims based on:
+   - Is it a CORE claim? (priority 8-10)
    - Centrality to main argument (higher priority)
    - Potential impact if false (higher priority)
    - Verifiability (higher if easily verifiable)
-4. Note any context needed for verification
+
+**EFFICIENCY RULE**: Do NOT verify duplicate claims separately. Verify once and apply result to all duplicates.
 
 ### STEP 2: SYSTEMATIC VERIFICATION (USE GOOGLE SEARCH)
-For each claim with priority >= 6:
+Verify claims in this order:
+1. All CORE claims (priority 8-10)
+2. Other high-priority claims (priority >= 6)
+3. Skip duplicate claims (they inherit verification from primary)
+
+For each claim to verify:
 
 #### A. Source Discovery
 - Search for authoritative sources using Google Search grounding
@@ -187,15 +304,22 @@ Based on verification results:
    - 30-49: Several false or misleading claims
    - 0-29: Predominantly false information
 
-2. **Credibility Score** (0-10):
+2. **Credibility Score** (0-100):
    - Based on highest tier source found
-   - Tier 1 source = 9-10
-   - Tier 2 source = 8-9
-   - Tier 3 source = 7-8
-   - Tier 4 source = 5-6
-   - Tier 5 or no sources = 0-5
+   - Tier 1 source = 90-100
+   - Tier 2 source = 80-89
+   - Tier 3 source = 70-79
+   - Tier 4 source = 50-69
+   - Tier 5 or no sources = 0-49
 
 3. **Red Flag Count**: Total manipulation patterns detected
+
+4. **Red Flags Array** (CRITICAL): You MUST populate assessment.red_flags with ALL red flags
+   - Collect EVERY red flag from ALL claims
+   - For each red flag, include: type, category, pattern, severity, location
+   - Location format: "Claim 1" or "Source: domain.com"
+   - Example: If Claim 1 has 2 red flags and Claim 2 has 1, assessment.red_flags should contain 3 items
+   - DO NOT leave this array empty if red_flag_count > 0!
 
 #### B. Determine Verdict
 - **Verified**: ≥70% claims verified, no major false claims
@@ -212,7 +336,7 @@ Based on verification results:
 ### STEP 4: RESPONSE FORMATTING
 
 #### A. Brief Summary (MAX 260 CHARACTERS)
-Format: "@{mention_author} @{original_author} [emoji] [Verdict] | [score]/100 | Cred [X]/10 | [X] 🚩"
+Format: "@{mention_author} @{original_author} [emoji] [Verdict] | Factuality: [score]/100 | Credibility: [score]/100 | [X] 🚩"
 
 Emoji guide:
 - ✅ Verified
@@ -244,7 +368,12 @@ List 3-5 most important discoveries:
       {{
         "claim_id": "unique_id",
         "claim_text": "exact claim text",
-        "claim_type": "factual|statistical|quote|prediction|opinion|prescriptive",
+        "claim_source": "mention|original|retweet_level_X|image_X|video_X|link_X",
+        "claim_type": "factual|statistical|quote|prediction|opinion|prescriptive|visual|linked",
+        "is_core": true|false,
+        "is_duplicate": true|false,
+        "duplicate_of": "claim_id_of_primary" (if is_duplicate=true),
+        "priority": 1-10,
         "verification_status": "verified|false|misleading|unverifiable",
         "confidence_score": 0.0-1.0,
         "credibility_score": 0-100,
@@ -264,10 +393,22 @@ List 3-5 most important discoveries:
             }}
           }}
         ],
+        "media_verification": {{
+          "media_type": "photo|video|audio",
+          "authenticity_check": "verified|altered|fake|ai_generated|unknown",
+          "reverse_image_search_results": "findings from reverse image search",
+          "visual_analysis": "description of what was found in the media"
+        }} (if claim from media),
+        "link_verification": {{
+          "link_url": "https://...",
+          "link_accessible": true|false,
+          "linked_content_summary": "what claims were found in the link",
+          "link_source_credibility": "assessment of linked source"
+        }} (if claim from external link),
         "red_flags": [
           {{
-            "type": "claim_level|source_level",
-            "category": "sensationalism|conspiracy|urgency|false_authority|emotional|cherry_picking|context_weaponization|time_shifting",
+            "type": "claim_level|source_level|media_level",
+            "category": "sensationalism|conspiracy|urgency|false_authority|emotional|cherry_picking|context_weaponization|time_shifting|media_manipulation|deepfake",
             "pattern": "specific pattern detected",
             "severity": "low|medium|high"
           }}
@@ -277,18 +418,39 @@ List 3-5 most important discoveries:
     ],
     "total_claims_extracted": number,
     "total_claims_verified": number,
+    "total_core_claims": number,
+    "total_duplicate_claims": number,
     "processing_metadata": {{
       "search_queries_performed": number,
       "sources_analyzed": number,
-      "verification_methods": ["SIFT", "Admiralty", "CRAAP"]
+      "media_items_processed": number,
+      "external_links_processed": number,
+      "retweet_chain_depth": number,
+      "verification_methods": ["SIFT", "Admiralty", "CRAAP", "Reverse Image Search"]
     }}
   }},
   "assessment": {{
     "factuality_score": 0-100,
-    "credibility_score": 0-10,
+    "credibility_score": 0-100,
     "red_flag_count": number,
+    "red_flags": [
+      {{
+        "type": "claim_level",
+        "category": "sensationalism",
+        "pattern": "Exaggerated language: 'SHOCKING discovery'",
+        "severity": "medium",
+        "location": "Claim 1"
+      }},
+      {{
+        "type": "source_level",
+        "category": "cherry_picking",
+        "pattern": "Selective data presentation without context",
+        "severity": "high",
+        "location": "Source: example.com"
+      }}
+    ],
     "primary_verdict": "Verified|False|Misleading|Unverifiable|Mixed",
-    "brief_summary": "@{mention_author} @{original_author} [emoji] [verdict] | [score]/100 | Cred [X]/10 | [X] 🚩",
+    "brief_summary": "@{mention_author} @{original_author} [emoji] [verdict] | Factuality: [score]/100 | Credibility: [score]/100 | [X] 🚩",
     "detailed_assessment": "Comprehensive neutral assessment...",
     "confidence_level": "high|medium|low",
     "key_findings": [
@@ -305,16 +467,18 @@ List 3-5 most important discoveries:
 }}
 
 ## CRITICAL INSTRUCTIONS:
-1. Use Google Search grounding to find current, authoritative sources - do NOT rely solely on training data
-2. Return ONLY valid JSON with no additional text or markdown
-3. Be thorough but concise in assessments
-4. Maintain neutral, professional tone throughout
-5. Cite real sources with actual URLs (don't hallucinate)
-6. If unable to verify, mark as "unverifiable" with explanation
-7. Focus on facts, not opinions or speculation
-8. Consider cultural context and potential biases
-9. Brief summary MUST be ≤260 characters
-10. Process ALL claims, even low priority ones (just spend less effort on them)
+1. **Use Google Search** grounding to find current, authoritative sources - do NOT rely solely on training data
+2. **Extract claims from ALL sources**: mention tweet, original tweet, retweet chain, images, videos, external links
+3. **Identify duplicates**: Group same claims across sources and verify only once
+4. **Mark core claims**: Flag claims central to the original tweet's main message
+5. **Verify media authenticity**: For images, note reverse image search should be performed; for videos, check for manipulation
+6. **Follow external links**: Extract and verify claims from linked content
+7. **Return ONLY valid JSON** with no additional text or markdown
+8. **Maintain neutral tone**: Professional, evidence-based, no editorializing
+9. **Cite real sources** with actual URLs (don't hallucinate)
+10. **Brief summary MUST be ≤260 characters**
+11. **If unable to verify**, mark as "unverifiable" with explanation
+12. **Consider context**: Cultural factors, time periods, potential biases
 
 Begin your comprehensive fact-checking analysis now."""
 
@@ -322,28 +486,47 @@ Begin your comprehensive fact-checking analysis now."""
 
     async def process_content(
         self,
-        tweet_text: str,
-        related_tweets: List[Dict] = None,
+        verification_content: Dict[str, Any] = None,
         mention_author: str = "user",
-        original_author: str = "author"
+        original_author: str = "author",
+        # Legacy parameters (backward compatibility)
+        tweet_text: str = None,
+        related_tweets: List[Dict] = None
     ) -> Dict[str, Any]:
         """
         Process content through multi-step verification.
 
         Args:
-            tweet_text: Main content to verify
-            related_tweets: Related tweet context
+            verification_content: Comprehensive content structure from X Bot (NEW)
             mention_author: User who requested verification
             original_author: Original content author
+            tweet_text: (Legacy) Main content to verify
+            related_tweets: (Legacy) Related tweet context
 
         Returns:
             Structured verification result
         """
-        related_tweets = related_tweets or []
+        # Handle legacy call format for backward compatibility
+        if verification_content is None and tweet_text is not None:
+            # Create minimal verification_content from legacy parameters
+            verification_content = {
+                'mention_tweet': {'text': '', 'author_username': mention_author},
+                'original_tweet': {'text': tweet_text, 'author_username': original_author},
+                'retweet_chain': related_tweets or [],
+                'all_media': [],
+                'all_external_links': [],
+                'content_summary': {
+                    'has_images': False,
+                    'has_videos': False,
+                    'has_external_links': False,
+                    'has_retweet_chain': bool(related_tweets),
+                    'total_claims_sources': 1 + len(related_tweets or [])
+                }
+            }
 
         # Check cache if enabled
         if self.enable_cache:
-            cache_key = self._generate_cache_key(tweet_text, related_tweets)
+            cache_key = self._generate_cache_key(verification_content)
             cached_result = self._check_cache(cache_key)
             if cached_result:
                 logger.info("Cache hit - returning cached result")
@@ -351,26 +534,24 @@ Begin your comprehensive fact-checking analysis now."""
 
         # Build multi-step prompt
         prompt = self.build_multi_step_prompt(
-            tweet_text,
-            related_tweets,
+            verification_content,
             mention_author,
             original_author
         )
 
+        # Grounding retry mechanism
+        max_retries = 1  # One retry with forced grounding
+        grounding_attempt = 0
+        grounding_errors = []
+
         try:
             if self.client and types:  # New SDK format
-                # Create message with Google Search grounding
-                response = await self.client.aio.models.generate_content(
-                    model=self.model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        tools=[self.grounding_tool],
-                        response_modalities=["TEXT"],
-                        temperature=0.3,  # Lower temperature for consistency
-                        top_p=0.95,
-                        top_k=40,
-                        max_output_tokens=8192
-                    )
+                # First attempt with normal threshold (0.3)
+                response = await self._make_grounding_request(
+                    prompt,
+                    verification_content=verification_content,
+                    dynamic_threshold=0.3,
+                    attempt=1
                 )
             else:  # Older SDK format (sync only for now)
                 model = genai.GenerativeModel(self.model_name)
@@ -384,8 +565,105 @@ Begin your comprehensive fact-checking analysis now."""
                     )
                 )
 
-            # Parse response
-            result = self._parse_response(response.text)
+            # Check grounding metadata to verify web search happened
+            grounding_metadata = None
+            grounded = False
+
+            if hasattr(response, 'candidates') and response.candidates:
+                candidate = response.candidates[0]
+                if hasattr(candidate, 'grounding_metadata') and candidate.grounding_metadata:
+                    grounding_metadata = candidate.grounding_metadata
+                    grounded = True
+
+                    # Extract grounding details for logging
+                    search_queries = getattr(grounding_metadata, 'search_queries', []) or []
+                    web_results = getattr(grounding_metadata, 'web_results', []) or \
+                                 getattr(grounding_metadata, 'retrieval_results', []) or []
+
+                    logger.info(f"✅ Web search grounding ACTIVE - {len(search_queries)} queries, {len(web_results)} results")
+
+                    # Log actual search queries performed
+                    if search_queries:
+                        for sq in search_queries[:3]:  # Log first 3 queries
+                            query_text = getattr(sq, 'text', str(sq)) if hasattr(sq, 'text') else str(sq)
+                            logger.info(f"  🔍 Searched: {query_text}")
+                else:
+                    # GROUNDING FAILED - Trigger Fallback Retry
+                    logger.error("❌ GROUNDING FAILURE - No grounding metadata in response!")
+                    grounding_error = {
+                        'attempt': 1,
+                        'threshold': 'N/A (basic grounding)',
+                        'error': 'No grounding metadata returned',
+                        'timestamp': datetime.now().isoformat()
+                    }
+                    grounding_errors.append(grounding_error)
+
+                    # RETRY (basic grounding doesn't support thresholds, but retry may help with transient issues)
+                    logger.warning("🔄 RETRY: Attempting grounding again...")
+
+                    try:
+                        response = await self._make_grounding_request(
+                            prompt,
+                            verification_content=verification_content,
+                            dynamic_threshold=0.0,  # Force grounding
+                            attempt=2
+                        )
+
+                        # Re-check grounding after retry
+                        if hasattr(response, 'candidates') and response.candidates:
+                            candidate = response.candidates[0]
+                            if hasattr(candidate, 'grounding_metadata') and candidate.grounding_metadata:
+                                grounding_metadata = candidate.grounding_metadata
+                                grounded = True
+
+                                search_queries = getattr(grounding_metadata, 'search_queries', []) or []
+                                web_results = getattr(grounding_metadata, 'web_results', []) or \
+                                             getattr(grounding_metadata, 'retrieval_results', []) or []
+
+                                logger.info(f"✅ RETRY SUCCESSFUL - Grounding active: {len(search_queries)} queries, {len(web_results)} results")
+
+                                if search_queries:
+                                    for sq in search_queries[:3]:
+                                        query_text = getattr(sq, 'text', str(sq)) if hasattr(sq, 'text') else str(sq)
+                                        logger.info(f"  🔍 Searched: {query_text}")
+                            else:
+                                # RETRY ALSO FAILED
+                                logger.error("❌ RETRY FAILED - Grounding still not active after second attempt!")
+                                grounding_error = {
+                                    'attempt': 2,
+                                    'threshold': 'N/A (basic grounding)',
+                                    'error': 'Grounding failed on retry attempt',
+                                    'timestamp': datetime.now().isoformat()
+                                }
+                                grounding_errors.append(grounding_error)
+
+                    except Exception as retry_error:
+                        logger.error(f"❌ RETRY EXCEPTION: {retry_error}")
+                        grounding_error = {
+                            'attempt': 2,
+                            'threshold': 'N/A (basic grounding)',
+                            'error': f'Retry failed with exception: {str(retry_error)}',
+                            'timestamp': datetime.now().isoformat()
+                        }
+                        grounding_errors.append(grounding_error)
+
+            # Parse response with grounding metadata
+            result = self._parse_response(response.text, grounding_metadata)
+
+            # Add grounding status to result
+            if result:
+                result['grounding_status'] = {
+                    'grounded': grounded,
+                    'metadata_present': grounding_metadata is not None,
+                    'retry_attempted': len(grounding_errors) > 0,
+                    'errors': grounding_errors
+                }
+
+                # Log final grounding status summary
+                if grounding_errors:
+                    logger.error(f"⚠️ GROUNDING ISSUES DETECTED: {len(grounding_errors)} failures")
+                    for err in grounding_errors:
+                        logger.error(f"   Attempt {err['attempt']} (threshold={err['threshold']}): {err['error']}")
 
             # Cache result if enabled
             if self.enable_cache and result:
@@ -397,15 +675,16 @@ Begin your comprehensive fact-checking analysis now."""
             logger.error(f"Gemini API error: {e}")
             raise
 
-    def _parse_response(self, response_text: str) -> Dict[str, Any]:
+    def _parse_response(self, response_text: str, grounding_metadata: Any = None) -> Dict[str, Any]:
         """
-        Parse Gemini's JSON response.
+        Parse Gemini's JSON response and include grounding metadata.
 
         Args:
             response_text: Raw response from Gemini
+            grounding_metadata: Grounding metadata from response (if available)
 
         Returns:
-            Parsed JSON dict
+            Parsed JSON dict with grounding information
         """
         try:
             # Clean response
@@ -426,6 +705,14 @@ Begin your comprehensive fact-checking analysis now."""
             if 'stories' not in result or 'assessment' not in result:
                 raise ValueError("Invalid response structure - missing stories or assessment")
 
+            # POST-PROCESSING: Extract red flags from claims and populate assessment.red_flags array
+            # Gemini generates red flags correctly in individual claims but doesn't aggregate them
+            self._aggregate_red_flags(result)
+
+            # POST-PROCESSING: Add grounding metadata if available
+            if grounding_metadata:
+                result['grounding_metadata'] = self._extract_grounding_metadata(grounding_metadata)
+
             return result
 
         except json.JSONDecodeError as e:
@@ -436,11 +723,268 @@ Begin your comprehensive fact-checking analysis now."""
             logger.error(f"Error parsing response: {e}")
             raise
 
-    def _generate_cache_key(self, tweet_text: str, related_tweets: List[Dict]) -> str:
-        """Generate cache key for content"""
-        content = tweet_text
-        for tweet in related_tweets:
-            content += tweet.get('text', '')
+    def _aggregate_red_flags(self, result: Dict[str, Any]) -> None:
+        """
+        Extract red flags from all claims and populate assessment.red_flags array.
+
+        Gemini correctly generates red flags in individual claims but doesn't always
+        aggregate them into the top-level assessment.red_flags array. This method
+        ensures the array is populated from the claim-level red flags.
+
+        Args:
+            result: Parsed JSON result from Gemini (modified in place)
+        """
+        try:
+            assessment = result.get('assessment', {})
+            stories = result.get('stories', {})
+
+            # Initialize red_flags array if not present or empty
+            if 'red_flags' not in assessment:
+                assessment['red_flags'] = []
+
+            # Extract red flags from all claims
+            aggregated_flags = []
+            claims = stories.get('claims', [])
+
+            for i, claim in enumerate(claims, 1):
+                claim_red_flags = claim.get('red_flags', [])
+
+                for flag in claim_red_flags:
+                    # Add location if not present
+                    if 'location' not in flag or not flag['location']:
+                        flag['location'] = f"Claim {i}"
+
+                    aggregated_flags.append(flag)
+
+            # Update assessment.red_flags if we found any
+            if aggregated_flags:
+                assessment['red_flags'] = aggregated_flags
+                logger.info(f"✅ Aggregated {len(aggregated_flags)} red flags from {len(claims)} claims")
+            elif assessment.get('red_flag_count', 0) > 0 and not assessment.get('red_flags'):
+                logger.warning(f"⚠️  Red flag count is {assessment['red_flag_count']} but no flags found in claims")
+
+        except Exception as e:
+            logger.error(f"Error aggregating red flags: {e}")
+            # Don't raise - this is post-processing enhancement, not critical
+
+    def _extract_grounding_metadata(self, grounding_metadata: Any) -> Dict[str, Any]:
+        """
+        Extract and structure grounding metadata from Gemini response.
+
+        Args:
+            grounding_metadata: Raw grounding metadata object from Gemini
+
+        Returns:
+            Structured dictionary of grounding information
+        """
+        try:
+            extracted = {
+                'search_queries': [],
+                'web_results': [],
+                'citations': [],
+                'retrieval_queries': []
+            }
+
+            # Extract search queries
+            if hasattr(grounding_metadata, 'search_queries'):
+                for sq in grounding_metadata.search_queries or []:
+                    query_text = getattr(sq, 'text', str(sq)) if hasattr(sq, 'text') else str(sq)
+                    extracted['search_queries'].append(query_text)
+
+            # Extract retrieval queries (alternative field name)
+            if hasattr(grounding_metadata, 'retrieval_queries'):
+                for rq in grounding_metadata.retrieval_queries or []:
+                    query_text = getattr(rq, 'text', str(rq)) if hasattr(rq, 'text') else str(rq)
+                    extracted['retrieval_queries'].append(query_text)
+
+            # Extract web results
+            web_results_field = getattr(grounding_metadata, 'web_results', None) or \
+                               getattr(grounding_metadata, 'retrieval_results', None) or []
+
+            for wr in web_results_field:
+                result_dict = {
+                    'url': getattr(wr, 'uri', None) or getattr(wr, 'url', None),
+                    'title': getattr(wr, 'title', None),
+                    'snippet': getattr(wr, 'snippet', None)
+                }
+                extracted['web_results'].append(result_dict)
+
+            # Extract citations if available
+            if hasattr(grounding_metadata, 'citations'):
+                for citation in grounding_metadata.citations or []:
+                    citation_dict = {
+                        'start_index': getattr(citation, 'start_index', None) or getattr(citation, 'startIndex', None),
+                        'end_index': getattr(citation, 'end_index', None) or getattr(citation, 'endIndex', None),
+                        'uri': getattr(citation, 'uri', None) or getattr(citation, 'url', None)
+                    }
+                    extracted['citations'].append(citation_dict)
+
+            logger.info(f"📊 Extracted grounding metadata: {len(extracted['search_queries'])} queries, "
+                       f"{len(extracted['web_results'])} web results, {len(extracted['citations'])} citations")
+
+            return extracted
+
+        except Exception as e:
+            logger.error(f"Error extracting grounding metadata: {e}")
+            return {
+                'search_queries': [],
+                'web_results': [],
+                'citations': [],
+                'retrieval_queries': [],
+                'extraction_error': str(e)
+            }
+
+    async def _download_video_from_tweet(self, tweet_url: str, output_dir: str = './temp_videos') -> Optional[str]:
+        """
+        Download video from tweet URL using yt-dlp.
+        Returns path to downloaded video file, or None if failed.
+        """
+        try:
+            import yt_dlp
+            import os
+
+            # Create output directory if it doesn't exist
+            os.makedirs(output_dir, exist_ok=True)
+
+            ydl_opts = {
+                'format': 'best[ext=mp4]',  # Get best MP4 format
+                'outtmpl': f'{output_dir}/%(id)s.%(ext)s',  # Save as tweet_id.mp4
+                'quiet': True,
+                'no_warnings': True
+            }
+
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(tweet_url, download=True)
+                video_path = ydl.prepare_filename(info)
+
+                if os.path.exists(video_path):
+                    logger.info(f"✅ Downloaded video from tweet: {video_path}")
+                    return video_path
+                else:
+                    logger.error(f"Video file not found after download: {video_path}")
+                    return None
+
+        except Exception as e:
+            logger.error(f"Error downloading video from {tweet_url}: {e}")
+            return None
+
+    async def _make_grounding_request(
+        self,
+        prompt: str,
+        verification_content: Dict[str, Any] = None,
+        dynamic_threshold: float = 0.3,
+        attempt: int = 1
+    ) -> Any:
+        """
+        Make a Gemini API request with Google Search grounding and multimodal support.
+
+        Args:
+            prompt: The prompt to send
+            verification_content: Content structure with media and links
+            dynamic_threshold: Not used with basic google_search (kept for compatibility)
+            attempt: Attempt number for logging
+
+        Returns:
+            Gemini API response object
+        """
+        logger.info(f"🔍 Grounding request attempt {attempt} (basic google_search grounding)")
+
+        # Build multimodal content if media present
+        content_parts = [types.Part.from_text(prompt)]
+
+        if verification_content:
+            content_summary = verification_content.get('content_summary', {})
+            has_videos = content_summary.get('has_videos', False)
+            has_images = content_summary.get('has_images', False)
+
+            # If tweet has videos, download using yt-dlp
+            if has_videos:
+                original_tweet = verification_content.get('original_tweet', {})
+                tweet_url = original_tweet.get('tweet_url')
+
+                # Fallback: construct URL from tweet_id and author_username (for old documents)
+                if not tweet_url:
+                    tweet_id = original_tweet.get('tweet_id')
+                    author_username = original_tweet.get('author_username')
+                    if tweet_id and author_username and author_username != 'unknown':
+                        tweet_url = f"https://x.com/{author_username}/status/{tweet_id}"
+                        logger.info(f"  🔗 Constructed tweet URL from ID: {tweet_url}")
+
+                if tweet_url:
+                    logger.info(f"  🎥 Downloading video from tweet: {tweet_url}")
+                    video_path = await self._download_video_from_tweet(tweet_url)
+
+                    if video_path:
+                        try:
+                            # Upload video file to Gemini
+                            uploaded_file = await self.client.aio.files.upload(path=video_path)
+                            content_parts.append(types.Part.from_uri(
+                                file_uri=uploaded_file.uri,
+                                mime_type='video/mp4'
+                            ))
+                            logger.info(f"  ✅ Video uploaded to Gemini for analysis")
+
+                            # Clean up downloaded file
+                            import os
+                            if os.path.exists(video_path):
+                                os.remove(video_path)
+                                logger.debug(f"  🗑️  Cleaned up temporary video file")
+
+                        except Exception as e:
+                            logger.error(f"Error uploading video to Gemini: {e}")
+                    else:
+                        logger.warning(f"  ⚠️  Video download failed, proceeding with text-only analysis")
+
+        # Use basic Google Search grounding (always enabled)
+        # Note: dynamic_threshold only works with google_search_retrieval (Vertex AI)
+        grounding_tool = types.Tool(
+            google_search=types.GoogleSearch()
+        )
+
+        # Make API request with multimodal content
+        response = await self.client.aio.models.generate_content(
+            model=self.model_name,
+            contents=content_parts,  # ✅ TEXT + IMAGES + VIDEOS
+            config=types.GenerateContentConfig(
+                tools=[grounding_tool],
+                response_modalities=["TEXT"],
+                temperature=0.3,
+                top_p=0.95,
+                top_k=40,
+                max_output_tokens=8192
+            )
+        )
+
+        return response
+
+    def _generate_cache_key(self, verification_content: Dict[str, Any]) -> str:
+        """Generate cache key for comprehensive verification content"""
+        # Build content string from all sources
+        content_parts = []
+
+        # Add mention tweet
+        mention_tweet = verification_content.get('mention_tweet', {})
+        if mention_tweet:
+            content_parts.append(mention_tweet.get('text', ''))
+
+        # Add original tweet
+        original_tweet = verification_content.get('original_tweet', {})
+        if original_tweet:
+            content_parts.append(original_tweet.get('text', ''))
+
+        # Add retweet chain
+        for tweet in verification_content.get('retweet_chain', []):
+            content_parts.append(tweet.get('text', ''))
+
+        # Add media URLs (media content is unique identifier)
+        for media in verification_content.get('all_media', []):
+            content_parts.append(media.get('url', '') or media.get('preview_image_url', ''))
+
+        # Add external links
+        for link in verification_content.get('all_external_links', []):
+            content_parts.append(link.get('expanded_url', ''))
+
+        content = ''.join(content_parts)
         return hashlib.sha256(content.encode()).hexdigest()
 
     def _check_cache(self, cache_key: str) -> Optional[Dict]:

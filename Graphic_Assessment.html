@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dual Circular Score Tracker</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .container {
+            background: rgba(255, 255, 255, 0.98);
+            backdrop-filter: blur(10px);
+            border-radius: 30px;
+            box-shadow: 0 25px 60px rgba(0, 0, 0, 0.3);
+            padding: 50px;
+            max-width: 800px;
+            width: 100%;
+            animation: fadeIn 0.6s ease-out;
+        }
+
+        @keyframes fadeIn {
+            from {
+                opacity: 0;
+                transform: translateY(20px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        h1 {
+            text-align: center;
+            color: #2c3e50;
+            margin-bottom: 10px;
+            font-size: 2.2em;
+            font-weight: 700;
+        }
+
+        .subtitle {
+            text-align: center;
+            color: #7f8c8d;
+            margin-bottom: 40px;
+            font-size: 1.1em;
+        }
+
+        .tracker-container {
+            position: relative;
+            width: 100%;
+            max-width: 400px;
+            height: 400px;
+        }
+
+        .top-section {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 30px;
+            margin-bottom: 30px;
+            align-items: start;
+        }
+
+        svg {
+            width: 100%;
+            height: 100%;
+            transform: rotate(-90deg);
+        }
+
+        .curved-label {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            fill: white;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+            stroke: rgba(0, 0, 0, 0.8);
+            stroke-width: 3px;
+            stroke-linejoin: round;
+            paint-order: stroke;
+        }
+
+        .factuality-curved {
+            font-size: 26px;
+            fill: rgba(255, 255, 255, 1);
+            filter: drop-shadow(0 0 4px rgba(0, 0, 0, 0.8));
+        }
+
+        .credibility-curved {
+            font-size: 26px;
+            fill: rgba(255, 255, 255, 1);
+            filter: drop-shadow(0 0 4px rgba(0, 0, 0, 0.8));
+        }
+
+        .label-name {
+            font-size: 20px;
+            font-weight: 600;
+            letter-spacing: 1.5px;
+            fill: rgba(255, 255, 255, 1);
+        }
+
+        .label-score {
+            font-size: 28px;
+            font-weight: 700;
+            fill: white;
+        }
+
+        .ring-background {
+            fill: none;
+            stroke: #e8eaf0;
+            stroke-width: 45;
+        }
+
+        .ring-progress {
+            fill: none;
+            stroke-width: 45;
+            stroke-linecap: round;
+            transition: stroke-dashoffset 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .outer-ring {
+            stroke: url(#factualityGradient);
+        }
+
+        .inner-ring {
+            stroke: url(#credibilityGradient);
+        }
+
+        .labels-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+
+        .score-display {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+        }
+
+        .main-score {
+            font-size: 3.5em;
+            font-weight: 700;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            line-height: 1;
+            margin-bottom: 10px;
+        }
+
+        .score-label {
+            font-size: 0.9em;
+            color: #7f8c8d;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            font-weight: 600;
+        }
+
+        .summary {
+            background: linear-gradient(145deg, #f0f3ff, #ffffff);
+            border-left: 4px solid #667eea;
+            padding: 20px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+        }
+
+        .summary-title {
+            font-weight: 600;
+            color: #444;
+            margin-bottom: 10px;
+        }
+
+        .summary-text {
+            color: #666;
+            line-height: 1.6;
+        }
+
+        .status-indicator {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-left: 10px;
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0% {
+                box-shadow: 0 0 0 0 rgba(102, 126, 234, 0.4);
+            }
+            70% {
+                box-shadow: 0 0 0 10px rgba(102, 126, 234, 0);
+            }
+            100% {
+                box-shadow: 0 0 0 0 rgba(102, 126, 234, 0);
+            }
+        }
+
+        .status-excellent {
+            background: #27ae60;
+        }
+
+        .status-good {
+            background: #3498db;
+        }
+
+        .status-moderate {
+            background: #f39c12;
+        }
+
+        .status-poor {
+            background: #e74c3c;
+        }
+
+        .red-flags-section {
+            background: linear-gradient(145deg, #fff5f5, #ffffff);
+            border: 1px solid rgba(231, 76, 60, 0.2);
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 5px 15px rgba(231, 76, 60, 0.08);
+            height: fit-content;
+            max-height: 400px;
+            overflow-y: auto;
+        }
+
+        .red-flags-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid rgba(231, 76, 60, 0.1);
+        }
+
+        .red-flags-title {
+            font-size: 1.2em;
+            font-weight: 700;
+            color: #c0392b;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .red-flags-count {
+            background: linear-gradient(135deg, #e74c3c, #c0392b);
+            color: white;
+            padding: 5px 15px;
+            border-radius: 20px;
+            font-size: 0.9em;
+            font-weight: 600;
+        }
+
+        .red-flags-list {
+            list-style: none;
+            padding: 0;
+            margin: 0;
+        }
+
+        .red-flag-item {
+            display: flex;
+            align-items: center;
+            padding: 12px 15px;
+            margin-bottom: 8px;
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.6);
+            border: 1px solid #f0f0f0;
+            transition: all 0.3s ease;
+            opacity: 0.4;
+        }
+
+        .red-flag-item.active {
+            opacity: 1;
+            background: white;
+            border-color: rgba(231, 76, 60, 0.3);
+            box-shadow: 0 2px 8px rgba(231, 76, 60, 0.1);
+        }
+
+        .flag-indicator {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #e8eaf0;
+            margin-right: 15px;
+            transition: all 0.3s ease;
+        }
+
+        .red-flag-item.active .flag-indicator {
+            background: #e74c3c;
+            box-shadow: 0 0 0 3px rgba(231, 76, 60, 0.2);
+            animation: flagPulse 2s infinite;
+        }
+
+        @keyframes flagPulse {
+            0% {
+                box-shadow: 0 0 0 3px rgba(231, 76, 60, 0.2);
+            }
+            50% {
+                box-shadow: 0 0 0 8px rgba(231, 76, 60, 0);
+            }
+            100% {
+                box-shadow: 0 0 0 3px rgba(231, 76, 60, 0.2);
+            }
+        }
+
+        .flag-text {
+            color: #555;
+            font-size: 0.95em;
+            line-height: 1.4;
+        }
+
+        .red-flag-item.active .flag-text {
+            color: #333;
+            font-weight: 500;
+        }
+
+        .sources-section {
+            background: linear-gradient(145deg, #f8fffe, #ffffff);
+            border: 1px solid rgba(52, 152, 219, 0.2);
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 5px 15px rgba(52, 152, 219, 0.08);
+        }
+
+        .sources-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid rgba(52, 152, 219, 0.1);
+        }
+
+        .sources-title {
+            font-size: 1.2em;
+            font-weight: 700;
+            color: #2980b9;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .sources-count {
+            background: linear-gradient(135deg, #3498db, #2980b9);
+            color: white;
+            padding: 5px 15px;
+            border-radius: 20px;
+            font-size: 0.9em;
+            font-weight: 600;
+        }
+
+        .sources-list {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .source-item {
+            display: flex;
+            align-items: center;
+            padding: 15px;
+            border-radius: 10px;
+            background: white;
+            border: 1px solid #e8eaf0;
+            transition: all 0.3s ease;
+        }
+
+        .source-item:hover {
+            transform: translateX(5px);
+            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.1);
+        }
+
+        .source-indicator {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-right: 15px;
+            flex-shrink: 0;
+        }
+
+        .source-item.verified .source-indicator {
+            background: #27ae60;
+            box-shadow: 0 0 0 3px rgba(39, 174, 96, 0.2);
+        }
+
+        .source-item.partial .source-indicator {
+            background: #f39c12;
+            box-shadow: 0 0 0 3px rgba(243, 156, 18, 0.2);
+        }
+
+        .source-item.unverified .source-indicator {
+            background: #e74c3c;
+            box-shadow: 0 0 0 3px rgba(231, 76, 60, 0.2);
+        }
+
+        .source-content {
+            flex: 1;
+        }
+
+        .source-name {
+            font-weight: 600;
+            color: #2c3e50;
+            margin-bottom: 5px;
+            font-size: 0.95em;
+        }
+
+        .source-details {
+            font-size: 0.85em;
+            color: #7f8c8d;
+            line-height: 1.4;
+        }
+
+        .story-summary-section {
+            background: linear-gradient(145deg, #f8f9ff, #ffffff);
+            border: 1px solid rgba(102, 126, 234, 0.2);
+            border-radius: 15px;
+            padding: 25px;
+            margin-bottom: 30px;
+            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.08);
+        }
+
+        .story-summary-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid rgba(102, 126, 234, 0.1);
+        }
+
+        .story-summary-title {
+            font-size: 1.3em;
+            font-weight: 700;
+            color: #667eea;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .story-meta {
+            font-size: 0.85em;
+            color: #7f8c8d;
+            display: flex;
+            gap: 15px;
+        }
+
+        .story-summary-content {
+            color: #555;
+            line-height: 1.8;
+            font-size: 1.05em;
+        }
+
+        .story-summary-content p {
+            margin-bottom: 12px;
+        }
+
+        .story-summary-content p:last-child {
+            margin-bottom: 0;
+        }
+
+        @media (max-width: 768px) {
+            .top-section {
+                grid-template-columns: 1fr;
+            }
+            
+            .story-meta {
+                flex-direction: column;
+                gap: 5px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Score Tracker Dashboard</h1>
+        <p class="subtitle">Real-time credibility and factuality assessment</p>
+        
+        <div class="story-summary-section">
+            <div class="story-summary-header">
+                <span class="story-summary-title">📰 Story Summary</span>
+                <div class="story-meta">
+                    <span>📅 Oct 3, 2025</span>
+                    <span>⏱️ 5 min read</span>
+                </div>
+            </div>
+            <div class="story-summary-content" id="storySummary">
+                <p>This analysis examines a recent article discussing climate change impacts on coastal communities. The piece presents data from multiple sources about rising sea levels and increased storm intensity over the past decade.</p>
+                <p>While the article cites several reputable scientific journals and government reports, some claims lack direct source attribution and rely on secondary interpretations of primary research.</p>
+            </div>
+        </div>
+        
+        <div class="top-section">
+            <div class="tracker-container">
+                <svg viewBox="0 0 400 400">
+                    <defs>
+                        <linearGradient id="factualityGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" style="stop-color:#3498db;stop-opacity:1" />
+                            <stop offset="100%" style="stop-color:#2ecc71;stop-opacity:1" />
+                        </linearGradient>
+                        <linearGradient id="credibilityGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" style="stop-color:#9b59b6;stop-opacity:1" />
+                            <stop offset="100%" style="stop-color:#e74c3c;stop-opacity:1" />
+                        </linearGradient>
+                        
+                        <!-- Paths for text to follow -->
+                        <path id="factualityPath" d="M 230,40 A 160,160 0 0,1 360,200" />
+                        <path id="credibilityPath" d="M 220,80 A 120,120 0 0,1 320,200" />
+                    </defs>
+                    
+                    <!-- Outer ring (Factuality) background -->
+                    <circle cx="200" cy="200" r="170" class="ring-background" />
+                    
+                    <!-- Outer ring (Factuality) progress -->
+                    <circle cx="200" cy="200" r="170" 
+                            class="ring-progress outer-ring" 
+                            id="factualityRing"
+                            stroke-dasharray="1068.14"
+                            stroke-dashoffset="1068.14" />
+                    
+                    <!-- Inner ring (Credibility) background -->
+                    <circle cx="200" cy="200" r="130" class="ring-background" />
+                    
+                    <!-- Inner ring (Credibility) progress -->
+                    <circle cx="200" cy="200" r="130" 
+                            class="ring-progress inner-ring" 
+                            id="credibilityRing"
+                            stroke-dasharray="816.81"
+                            stroke-dashoffset="816.81" />
+                    
+                    <!-- Curved text labels -->
+                    <g transform="rotate(90 200 200)">
+                        <text class="curved-label factuality-curved">
+                            <textPath href="#factualityPath" startOffset="38%" text-anchor="middle">
+                                <tspan class="label-name">FACTUALITY</tspan>
+                                <tspan class="label-score" dx="15" id="factualityDisplaySVG">75</tspan>
+                            </textPath>
+                        </text>
+                        
+                        <text class="curved-label credibility-curved">
+                            <textPath href="#credibilityPath" startOffset="38%" text-anchor="middle">
+                                <tspan class="label-name">CREDIBILITY</tspan>
+                                <tspan class="label-score" dx="15" id="credibilityDisplaySVG">75</tspan>
+                            </textPath>
+                        </text>
+                    </g>
+                </svg>
+                
+                <div class="labels-container">
+                    <div class="score-display">
+                        <div class="main-score" id="overallScore">75</div>
+                        <div class="score-label">Overall Rating</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="red-flags-section">
+                <div class="red-flags-header">
+                    <span class="red-flags-title">⚠️ Red Flags</span>
+                    <span class="red-flags-count" id="flagCount">3 detected</span>
+                </div>
+                <ul class="red-flags-list" id="redFlagsList">
+                    <li class="red-flag-item active">
+                        <span class="flag-indicator"></span>
+                        <span class="flag-text">Unverified sources cited multiple times</span>
+                    </li>
+                    <li class="red-flag-item active">
+                        <span class="flag-indicator"></span>
+                        <span class="flag-text">Statistical claims without supporting data</span>
+                    </li>
+                    <li class="red-flag-item active">
+                        <span class="flag-indicator"></span>
+                        <span class="flag-text">Emotional language replacing factual arguments</span>
+                    </li>
+                    <li class="red-flag-item">
+                        <span class="flag-indicator"></span>
+                        <span class="flag-text">Outdated information presented as current</span>
+                    </li>
+                    <li class="red-flag-item">
+                        <span class="flag-indicator"></span>
+                        <span class="flag-text">Cherry-picked data ignoring contrary evidence</span>
+                    </li>
+                    <li class="red-flag-item">
+                        <span class="flag-indicator"></span>
+                        <span class="flag-text">Anonymous or untraceable authorship</span>
+                    </li>
+                    <li class="red-flag-item">
+                        <span class="flag-indicator"></span>
+                        <span class="flag-text">Conflicting information within the same source</span>
+                    </li>
+                    <li class="red-flag-item">
+                        <span class="flag-indicator"></span>
+                        <span class="flag-text">Lack of peer review or editorial oversight</span>
+                    </li>
+                </ul>
+            </div>
+        </div>
+
+        <div class="summary">
+            <div class="summary-title">Assessment Summary</div>
+            <div class="summary-text" id="summaryText">
+                Both factuality and credibility scores are in the good range, indicating reliable and trustworthy content with strong supporting evidence.
+            </div>
+        </div>
+
+        <div class="sources-section">
+            <div class="sources-header">
+                <span class="sources-title">📚 Sources</span>
+                <span class="sources-count">5 referenced</span>
+            </div>
+            <div class="sources-list">
+                <div class="source-item verified">
+                    <div class="source-indicator"></div>
+                    <div class="source-content">
+                        <div class="source-name">Reuters News Agency</div>
+                        <div class="source-details">International news organization • Verified source • High credibility</div>
+                    </div>
+                </div>
+                <div class="source-item verified">
+                    <div class="source-indicator"></div>
+                    <div class="source-content">
+                        <div class="source-name">Journal of Scientific Research</div>
+                        <div class="source-details">Peer-reviewed journal • Impact factor: 4.2 • Published 2024</div>
+                    </div>
+                </div>
+                <div class="source-item partial">
+                    <div class="source-indicator"></div>
+                    <div class="source-content">
+                        <div class="source-name">Industry Analysis Report</div>
+                        <div class="source-details">Market research • Limited verification • Updated quarterly</div>
+                    </div>
+                </div>
+                <div class="source-item unverified">
+                    <div class="source-indicator"></div>
+                    <div class="source-content">
+                        <div class="source-name">Anonymous Blog Post</div>
+                        <div class="source-details">Unverified author • No editorial review • Opinion piece</div>
+                    </div>
+                </div>
+                <div class="source-item verified">
+                    <div class="source-indicator"></div>
+                    <div class="source-content">
+                        <div class="source-name">Government Statistical Office</div>
+                        <div class="source-details">Official statistics • Public data • Last updated: January 2025</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Get elements
+        const factualityRing = document.getElementById('factualityRing');
+        const credibilityRing = document.getElementById('credibilityRing');
+        const overallScore = document.getElementById('overallScore');
+        const summaryText = document.getElementById('summaryText');
+
+        // Set fixed scores (can be modified programmatically)
+        let factualityScore = 75;
+        let credibilityScore = 75;
+
+        // Calculate circumferences
+        const outerCircumference = 2 * Math.PI * 170;
+        const innerCircumference = 2 * Math.PI * 130;
+
+        function updateRing(ring, value, maxCircumference) {
+            const offset = maxCircumference - (value / 100) * maxCircumference;
+            ring.style.strokeDashoffset = offset;
+        }
+
+        function generateSummary(factuality, credibility) {
+            const overall = Math.round((factuality + credibility) / 2);
+            let summary = '';
+            
+            if (overall >= 80) {
+                summary = 'Excellent overall rating! Both factuality and credibility scores indicate highly reliable and trustworthy content with strong evidence and authoritative sources.';
+            } else if (overall >= 60) {
+                summary = 'Good overall rating. The content shows solid factual accuracy and credibility, though there may be room for improvement in some areas.';
+            } else if (overall >= 40) {
+                summary = 'Moderate overall rating. Consider verifying information from additional sources and evaluating the credibility of claims more carefully.';
+            } else {
+                summary = 'Low overall rating. Significant concerns about factual accuracy and/or source credibility. Additional verification strongly recommended.';
+            }
+            
+            // Add specific feedback
+            if (Math.abs(factuality - credibility) > 30) {
+                if (factuality > credibility) {
+                    summary += ' Note: Factuality score significantly exceeds credibility, suggesting accurate information from less authoritative sources.';
+                } else {
+                    summary += ' Note: Credibility score significantly exceeds factuality, suggesting authoritative sources but potential accuracy issues.';
+                }
+            }
+            
+            return summary;
+        }
+
+        function updateRedFlags(factuality, credibility) {
+            const overall = Math.round((factuality + credibility) / 2);
+            const flagItems = document.querySelectorAll('.red-flag-item');
+            const flagCount = document.getElementById('flagCount');
+            
+            // Reset all flags
+            flagItems.forEach(item => item.classList.remove('active'));
+            
+            let activeFlags = 0;
+            
+            // Determine which flags to activate based on scores
+            if (factuality < 80) {
+                flagItems[0].classList.add('active'); // Unverified sources
+                activeFlags++;
+            }
+            if (factuality < 60) {
+                flagItems[1].classList.add('active'); // Statistical claims
+                activeFlags++;
+            }
+            if (credibility < 70) {
+                flagItems[2].classList.add('active'); // Emotional language
+                activeFlags++;
+            }
+            if (factuality < 50) {
+                flagItems[3].classList.add('active'); // Outdated information
+                activeFlags++;
+            }
+            if (overall < 60) {
+                flagItems[4].classList.add('active'); // Cherry-picked data
+                activeFlags++;
+            }
+            if (credibility < 50) {
+                flagItems[5].classList.add('active'); // Anonymous authorship
+                activeFlags++;
+            }
+            if (Math.abs(factuality - credibility) > 40) {
+                flagItems[6].classList.add('active'); // Conflicting information
+                activeFlags++;
+            }
+            if (credibility < 40) {
+                flagItems[7].classList.add('active'); // Lack of peer review
+                activeFlags++;
+            }
+            
+            // Update flag count
+            if (activeFlags === 0) {
+                flagCount.textContent = 'None detected';
+                flagCount.style.background = 'linear-gradient(135deg, #27ae60, #229954)';
+            } else if (activeFlags === 1) {
+                flagCount.textContent = '1 detected';
+                flagCount.style.background = 'linear-gradient(135deg, #f39c12, #e67e22)';
+            } else {
+                flagCount.textContent = `${activeFlags} detected`;
+                if (activeFlags > 4) {
+                    flagCount.style.background = 'linear-gradient(135deg, #c0392b, #a93226)';
+                } else {
+                    flagCount.style.background = 'linear-gradient(135deg, #e74c3c, #c0392b)';
+                }
+            }
+        }
+
+        function updateScores() {
+            const overall = Math.round((factualityScore + credibilityScore) / 2);
+            
+            // Update display values
+            overallScore.textContent = overall;
+            document.getElementById('factualityDisplaySVG').textContent = factualityScore;
+            document.getElementById('credibilityDisplaySVG').textContent = credibilityScore;
+            
+            // Update rings
+            updateRing(factualityRing, factualityScore, outerCircumference);
+            updateRing(credibilityRing, credibilityScore, innerCircumference);
+            
+            // Update summary
+            summaryText.textContent = generateSummary(factualityScore, credibilityScore);
+            
+            // Update red flags
+            updateRedFlags(factualityScore, credibilityScore);
+        }
+
+        // Initialize with animation
+        setTimeout(() => {
+            updateScores();
+        }, 500);
+
+        // Function to programmatically update scores (can be called from external code)
+        function setScores(factuality, credibility) {
+            factualityScore = Math.max(0, Math.min(100, factuality));
+            credibilityScore = Math.max(0, Math.min(100, credibility));
+            updateScores();
+        }
+
+        // Expose the function globally if needed
+        window.setScores = setScores;
+    </script>
+</body>
+</html>

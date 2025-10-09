@@ -92,6 +92,119 @@ class FCGTestSuite:
             self.test_results.append((test_name, "FAILED", str(e)))
             return False
 
+    async def test_grounding_verification(self):
+        """Test web search grounding functionality"""
+        test_name = "Web Search Grounding"
+        logger.info(f"\n{'='*60}")
+        logger.info(f"Testing: {test_name}")
+        logger.info(f"{'='*60}")
+
+        try:
+            # Initialize engine
+            engine = GeminiPromptEngine()
+
+            # Test with content that requires current information
+            test_tweet = "What are the latest developments in AI technology this month?"
+
+            # Process content
+            result = await engine.process_content(
+                tweet_text=test_tweet,
+                related_tweets=[],
+                mention_author='testuser',
+                original_author='newsoutlet'
+            )
+
+            # Validate grounding
+            assert 'grounding_status' in result, "Missing grounding_status in result"
+            assert 'grounding_metadata' in result, "Missing grounding_metadata in result"
+
+            grounding_status = result['grounding_status']
+            grounding_meta = result['grounding_metadata']
+
+            # Log grounding details
+            logger.info(f"  - Grounded: {grounding_status.get('grounded', False)}")
+            logger.info(f"  - Metadata present: {grounding_status.get('metadata_present', False)}")
+            logger.info(f"  - Search queries: {len(grounding_meta.get('search_queries', []))}")
+            logger.info(f"  - Web results: {len(grounding_meta.get('web_results', []))}")
+
+            # Validate grounding occurred
+            if grounding_status.get('grounded', False):
+                logger.info(f"✅ {test_name} PASSED - Web search grounding ACTIVE")
+                assert len(grounding_meta.get('search_queries', [])) > 0, "No search queries found"
+            else:
+                logger.warning(f"⚠️ {test_name} PASSED with warning - Grounding did not occur (may be expected for simple queries)")
+
+            self.passed_tests += 1
+            self.test_results.append((test_name, "PASSED", None))
+            return True
+
+        except Exception as e:
+            logger.error(f"❌ {test_name} FAILED: {e}")
+            self.failed_tests += 1
+            self.test_results.append((test_name, "FAILED", str(e)))
+            return False
+
+    async def test_grounding_fallback(self):
+        """Test grounding fallback and error logging"""
+        test_name = "Grounding Fallback & Error Logging"
+        logger.info(f"\n{'='*60}")
+        logger.info(f"Testing: {test_name}")
+        logger.info(f"{'='*60}")
+
+        try:
+            # Initialize engine
+            engine = GeminiPromptEngine()
+
+            # Test with content (grounding may or may not occur)
+            test_tweet = "Test grounding fallback mechanism"
+
+            # Process content
+            result = await engine.process_content(
+                tweet_text=test_tweet,
+                related_tweets=[],
+                mention_author='testuser',
+                original_author='newsoutlet'
+            )
+
+            # Validate grounding status structure
+            assert 'grounding_status' in result, "Missing grounding_status in result"
+
+            grounding_status = result['grounding_status']
+
+            # Check for expected fields
+            assert 'grounded' in grounding_status, "Missing 'grounded' field"
+            assert 'metadata_present' in grounding_status, "Missing 'metadata_present' field"
+            assert 'retry_attempted' in grounding_status, "Missing 'retry_attempted' field"
+            assert 'errors' in grounding_status, "Missing 'errors' field"
+
+            # Log grounding status details
+            logger.info(f"  - Grounded: {grounding_status.get('grounded', False)}")
+            logger.info(f"  - Retry attempted: {grounding_status.get('retry_attempted', False)}")
+            logger.info(f"  - Errors: {len(grounding_status.get('errors', []))}")
+
+            # If errors occurred, validate error structure
+            if grounding_status.get('errors'):
+                errors = grounding_status['errors']
+                logger.info(f"  - Testing error structure...")
+
+                for err in errors:
+                    assert 'attempt' in err, "Error missing 'attempt' field"
+                    assert 'threshold' in err, "Error missing 'threshold' field"
+                    assert 'error' in err, "Error missing 'error' field"
+                    assert 'timestamp' in err, "Error missing 'timestamp' field"
+                    logger.info(f"    Attempt {err['attempt']}: {err['error']}")
+
+            logger.info(f"✅ {test_name} PASSED")
+            self.passed_tests += 1
+            self.test_results.append((test_name, "PASSED", None))
+            return True
+
+        except Exception as e:
+            logger.error(f"❌ {test_name} FAILED: {e}")
+            self.failed_tests += 1
+            self.test_results.append((test_name, "FAILED", str(e)))
+            return False
+
     async def test_fcg_document_schema(self):
         """Test FCGDocument schema and serialization"""
         test_name = "FCG Document Schema"
@@ -258,11 +371,13 @@ class FCGTestSuite:
         await self.test_cost_estimation()
         await self.test_verdict_classification()
 
-        # Only run Gemini API test if API key is available
+        # Only run Gemini API tests if API key is available
         if os.getenv('GEMINI_API_KEY'):
             await self.test_gemini_prompt_engine()
+            await self.test_grounding_verification()
+            await self.test_grounding_fallback()
         else:
-            logger.warning("⚠️ Skipping Gemini API test (no API key)")
+            logger.warning("⚠️ Skipping Gemini API tests (no API key)")
 
         # Summary
         duration = (datetime.now() - start_time).total_seconds()

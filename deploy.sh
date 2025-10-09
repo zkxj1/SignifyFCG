@@ -43,7 +43,7 @@ fi
 echo ""
 echo "Step 1: Updating system packages..."
 sudo apt-get update -qq
-sudo apt-get install -y python3.11 python3.11-venv python3-pip -qq
+sudo apt-get install -y python3 python3-venv python3-pip -qq
 print_status "System packages updated"
 
 # Step 2: Create project directory if it doesn't exist
@@ -63,7 +63,7 @@ echo "Step 3: Setting up Python virtual environment..."
 cd "$PROJECT_DIR"
 
 if [ ! -d "$VENV_DIR" ]; then
-    python3.11 -m venv "$VENV_DIR"
+    python3 -m venv "$VENV_DIR"
     print_status "Created virtual environment"
 else
     print_status "Virtual environment exists"

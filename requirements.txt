@@ -10,6 +10,9 @@ aiohttp>=3.9.0
 # X (Twitter) Bot
 tweepy>=4.14.0
 
+# Video Extraction (universal downloader for 1000+ platforms)
+yt-dlp>=2024.0.0
+
 # Image Generation (for assessment graphics)
 Pillow>=10.0.0
 

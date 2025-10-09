@@ -71,7 +71,7 @@ The core innovation is a structured multi-step prompt that guides Gemini through
 
 #### STEP 3: Comprehensive Assessment
 - Calculate factuality score (0-100)
-- Determine credibility score (0-10)
+- Determine credibility score (0-100)
 - Count red flags
 - Assign primary verdict (Verified/False/Misleading/Unverifiable/Mixed)
 - Set confidence level (High/Medium/Low)
@@ -121,7 +121,7 @@ The core innovation is a structured multi-step prompt that guides Gemini through
 
   assessment: {
     factuality_score: Number,       // 0-100
-    credibility_score: Number,       // 0-10
+    credibility_score: Number,       // 0-100
     red_flag_count: Number,
     primary_verdict: String,
     brief_summary: String,           // ≤260 chars

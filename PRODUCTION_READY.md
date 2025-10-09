@@ -142,6 +142,20 @@ Twitter Replies
 - **Single API Call**: Complete verification in one Gemini call
 - **Web Search Grounding**: Real-time information via Google Search
 - **Health Monitoring**: HTTP endpoint at port 8080
+- **Atomic Database Operations**: Lock-based claiming with ownership verification
+- **Notifications API**: X Bot uses `get_users_mentions` (not search)
+- **Test Mode**: Environment-based testing without publishing
+- **Quick Reset**: `reset_pipeline_remote.sh` for instant cleanup
+
+### 🚀 Multi-Source Verification (v1.2.0)
+- **Comprehensive Data Collection**: Mention + original + retweets + media + links
+- **Retweet Chain Following**: Up to 3 levels deep automatically
+- **Image Verification**: Claim extraction + reverse image search notes
+- **Video/Audio Verification**: Transcript extraction and authenticity checks
+- **External Link Verification**: Follows and verifies linked content
+- **Smart Claim Deduplication**: Identifies core claims and skips duplicate verification
+- **Multi-Content Aggregation**: Single unified verification from all sources
+- **Production Mode Control**: Safe default (PRODUCTION_MODE=false) prevents accidental Twitter posting
 
 ## 🔍 Testing & Verification
 
@@ -218,6 +232,69 @@ tail -f logs/fcg_xbot.log
 - Verify quota hasn't been exceeded
 - Review Google Cloud Console for issues
 
+## 🔄 Pipeline Management
+
+### Quick Reset Script
+
+Reset pipeline and restart services from your local machine:
+
+```bash
+./reset_pipeline_remote.sh
+```
+
+This will:
+1. Clear all MongoDB documents
+2. Restart FCG Gemini service
+3. Restart FCG X Bot service
+4. Verify services are running
+
+**No confirmation required** - perfect for automation!
+
+## 🧪 Test Mode
+
+Test specific mentions without publishing to Twitter:
+
+**In `config/.env`:**
+```bash
+TEST_MODE=true
+TARGET_MENTION_ID=1973586842651185606
+```
+
+Then run:
+```bash
+python3 run_fcg_xbot.py
+```
+
+**Behavior:**
+- Collects the specific mention (or earliest if ID is blank)
+- Saves to MongoDB
+- Does NOT publish response
+- Exits after one cycle
+
+## 🚀 Production Mode
+
+Control whether X Bot publishes responses to Twitter:
+
+**In `config/.env`:**
+```bash
+# Safe default - process but don't publish
+PRODUCTION_MODE=false
+
+# Enable Twitter publishing (production only)
+PRODUCTION_MODE=true
+```
+
+**Behavior:**
+- `PRODUCTION_MODE=false` (default): Processes mentions and generates responses, but does NOT post to Twitter
+  - Safe for development and testing
+  - Documents marked as "published" in database
+  - Response text logged but not tweeted
+- `PRODUCTION_MODE=true`: Full production - posts responses to Twitter
+  - Responses published as replies to mentions
+  - Actual tweets posted to @SignifyNews
+
+**Safety Note:** Default is `false` to prevent accidental Twitter posting during development.
+
 ## 🎉 Summary
 
 The FCG system is **fully production-ready** with:
@@ -228,5 +305,16 @@ The FCG system is **fully production-ready** with:
 - ✅ Error handling and recovery
 - ✅ Health monitoring
 - ✅ Logging infrastructure
+- ✅ Atomic database operations
+- ✅ Test mode for isolated testing
+- ✅ One-command pipeline reset
+- ✅ **Multi-source verification (v1.2.0)**
+- ✅ **Image/video/audio verification (v1.2.0)**
+- ✅ **Retweet chain following (v1.2.0)**
+- ✅ **External link verification (v1.2.0)**
+- ✅ **Smart claim deduplication (v1.2.0)**
+- ✅ **Production mode control (v1.2.0)**
 
 **Ready for immediate deployment!** 🚀
+
+**Latest Version: 1.2.0** - Comprehensive multi-source fact-checking with image, video, link, and retweet chain verification. Safe production mode control prevents accidental Twitter posting.

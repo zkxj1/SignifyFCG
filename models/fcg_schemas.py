@@ -77,14 +77,16 @@ class Stories:
 class Assessment:
     """Assessment object containing final verdict (replaces AG3+AG4 output)"""
     factuality_score: int  # 0-100
-    credibility_score: int  # 0-10
+    credibility_score: int  # 0-100
     red_flag_count: int
     primary_verdict: str  # Verified, False, Misleading, Unverifiable
     brief_summary: str  # Max 260 chars for X/Twitter
     detailed_assessment: str  # Full neutral assessment
     confidence_level: ConfidenceLevel
+    red_flags: List[Dict[str, Any]] = field(default_factory=list)  # All red flags detected
     graphic_data: Optional[Dict[str, Any]] = None  # For visual generation
     key_findings: List[str] = field(default_factory=list)
+    grounding_metadata: Optional[Dict[str, Any]] = None  # Web search grounding info
 
     def to_dict(self) -> Dict:
         """Convert to MongoDB-compatible dict"""
@@ -207,8 +209,10 @@ class FCGDocument:
                 brief_summary=a['brief_summary'],
                 detailed_assessment=a['detailed_assessment'],
                 confidence_level=ConfidenceLevel(a['confidence_level']),
+                red_flags=a.get('red_flags', []),
                 graphic_data=a.get('graphic_data'),
-                key_findings=a.get('key_findings', [])
+                key_findings=a.get('key_findings', []),
+                grounding_metadata=a.get('grounding_metadata')
             )
 
         # Default error tracking structure

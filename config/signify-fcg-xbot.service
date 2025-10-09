@@ -1,0 +1,42 @@
+[Unit]
+Description=Signify FCG X Mention Bot Service
+Documentation=https://github.com/zkxj1/Signify-FCG
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/signify_fcg
+
+# Environment variables
+EnvironmentFile=/home/ubuntu/signify_fcg/config/.env
+
+# Python virtual environment
+Environment="PATH=/home/ubuntu/signify_fcg/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Start command - NEW: Points to x_mention_bot.py with rate limiting
+ExecStart=/home/ubuntu/signify_fcg/venv/bin/python3 /home/ubuntu/signify_fcg/run_x_mention_bot.py
+
+# Restart configuration
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+KillSignal=SIGTERM
+
+# Resource limits
+MemoryMax=1G
+CPUQuota=50%
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcg-xbot
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
