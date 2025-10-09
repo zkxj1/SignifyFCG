@@ -890,7 +890,7 @@ Begin your comprehensive fact-checking analysis now."""
         logger.info(f"🔍 Grounding request attempt {attempt} (basic google_search grounding)")
 
         # Build multimodal content if media present
-        content_parts = [types.Part.from_text(prompt)]
+        content_parts = [types.Part.from_text(text=prompt)]
 
         if verification_content:
             content_summary = verification_content.get('content_summary', {})

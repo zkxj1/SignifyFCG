@@ -10,14 +10,14 @@ AWS_HOST="ubuntu@3.16.173.92"
 REMOTE_PATH="/home/ubuntu/signify_fcg"
 
 echo "============================================"
-echo "STARTING FCG GEMINI SERVICE"
+echo "STARTING FCG GEMINI SERVICE (AWS)"
 echo "============================================"
 
-# Check if already running
+# Check if already running on AWS
 echo ""
-echo "Checking if Gemini service is already running..."
+echo "Checking if Gemini service is already running on AWS..."
 if ssh -i "$SSH_KEY" "$AWS_HOST" 'ps aux | grep fcg_gemini_service | grep -v grep' 2>/dev/null; then
-    echo "⚠️  Gemini service is already running!"
+    echo "⚠️  Gemini service is already running on AWS!"
     echo ""
     read -p "Do you want to restart it? (y/n): " -n 1 -r
     echo
@@ -31,11 +31,11 @@ if ssh -i "$SSH_KEY" "$AWS_HOST" 'ps aux | grep fcg_gemini_service | grep -v gre
     fi
 fi
 
-# Start the service
+# Start the service on AWS
 echo ""
-echo "Starting Gemini service..."
-ssh -i "$SSH_KEY" "$AWS_HOST" \
-    "cd $REMOTE_PATH && nohup venv/bin/python3 services/fcg_gemini_service.py > gemini_service.log 2>&1 &"
+echo "Starting Gemini service on AWS..."
+ssh -f -i "$SSH_KEY" "$AWS_HOST" "cd $REMOTE_PATH && venv/bin/python3 services/fcg_gemini_service.py > gemini_service.log 2>&1"
+echo "Service started"
 
 # Wait for startup
 echo "Waiting for service to start..."
@@ -64,7 +64,7 @@ fi
 
 echo ""
 echo "============================================"
-echo "GEMINI SERVICE STARTED"
+echo "GEMINI SERVICE STARTED ON AWS"
 echo "============================================"
 echo ""
 echo "Monitor logs: ssh -i $SSH_KEY $AWS_HOST 'tail -f $REMOTE_PATH/gemini_service.log'"

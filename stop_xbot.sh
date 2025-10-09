@@ -9,12 +9,12 @@ SSH_KEY="SignifyFCG.pem"
 AWS_HOST="ubuntu@3.16.173.92"
 
 echo "============================================"
-echo "STOPPING FCG X BOT SERVICE"
+echo "STOPPING FCG X BOT SERVICE (AWS)"
 echo "============================================"
 
-# Stop the service
+# Stop the service on AWS
 echo ""
-echo "Stopping X Bot service..."
+echo "Stopping X Bot service on AWS..."
 ssh -i "$SSH_KEY" "$AWS_HOST" 'pkill -f run_x_mention_bot' 2>/dev/null || echo "Process not running"
 
 # Wait a moment
@@ -32,5 +32,5 @@ fi
 
 echo ""
 echo "============================================"
-echo "X BOT STOPPED"
+echo "X BOT STOPPED ON AWS"
 echo "============================================"

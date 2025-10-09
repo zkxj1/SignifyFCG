@@ -9,12 +9,12 @@ SSH_KEY="SignifyFCG.pem"
 AWS_HOST="ubuntu@3.16.173.92"
 
 echo "============================================"
-echo "STOPPING FCG GEMINI SERVICE"
+echo "STOPPING FCG GEMINI SERVICE (AWS)"
 echo "============================================"
 
-# Stop the service
+# Stop the service on AWS
 echo ""
-echo "Stopping Gemini service..."
+echo "Stopping Gemini service on AWS..."
 ssh -i "$SSH_KEY" "$AWS_HOST" 'pkill -f fcg_gemini_service' 2>/dev/null || echo "Process not running"
 
 # Wait a moment
@@ -32,5 +32,5 @@ fi
 
 echo ""
 echo "============================================"
-echo "GEMINI SERVICE STOPPED"
+echo "GEMINI SERVICE STOPPED ON AWS"
 echo "============================================"
