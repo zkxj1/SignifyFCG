@@ -185,9 +185,12 @@ class GeminiPromptEngine:
 
         prompt = f"""You are Signify's advanced fact-checking AI system. You will process this social media content through a comprehensive verification workflow using Google Search grounding to find current, authoritative sources.
 
+## IMPORTANT: You have access to Google Search tool
+You MUST use the Google Search tool to verify claims. The search tool is automatically invoked when you think about searching for information. Simply think about what you need to search for, and searches will be performed automatically.
+
 ## CONTEXT:
 - User @{mention_author} has asked us to verify content from @{original_author}
-- You have access to Google Search to find real-time information
+- You have access to Google Search to find real-time information and verify claims
 - Your response must be neutral, professional, and evidence-based
 - **Content includes**: {content_summary.get('total_claims_sources', 0)} sources, Images: {content_summary.get('has_images', False)}, Videos: {content_summary.get('has_videos', False)}, External Links: {content_summary.get('has_external_links', False)}, Retweet Chain: {content_summary.get('has_retweet_chain', False)}
 
@@ -241,6 +244,9 @@ For each claim extracted:
 **EFFICIENCY RULE**: Do NOT verify duplicate claims separately. Verify once and apply result to all duplicates.
 
 ### STEP 2: SYSTEMATIC VERIFICATION (USE GOOGLE SEARCH)
+**CRITICAL**: You MUST search for information about each claim. The Google Search tool will be automatically invoked when you think about searching.
+For each claim, think: "I need to search for [specific query about this claim]" and the search will happen automatically.
+
 Verify claims in this order:
 1. All CORE claims (priority 8-10)
 2. Other high-priority claims (priority >= 6)
@@ -249,6 +255,7 @@ Verify claims in this order:
 For each claim to verify:
 
 #### A. Source Discovery
+- ACTIVELY SEARCH for information about each claim (searches happen automatically when you think about searching)
 - Search for authoritative sources using Google Search grounding
 - Prioritize sources by credibility tier:
   * Tier 1 (90-100): Government (.gov, .mil), UN, WHO, major wire services (Reuters, AP, Bloomberg)
@@ -467,18 +474,25 @@ List 3-5 most important discoveries:
 }}
 
 ## CRITICAL INSTRUCTIONS:
-1. **Use Google Search** grounding to find current, authoritative sources - do NOT rely solely on training data
-2. **Extract claims from ALL sources**: mention tweet, original tweet, retweet chain, images, videos, external links
-3. **Identify duplicates**: Group same claims across sources and verify only once
-4. **Mark core claims**: Flag claims central to the original tweet's main message
-5. **Verify media authenticity**: For images, note reverse image search should be performed; for videos, check for manipulation
-6. **Follow external links**: Extract and verify claims from linked content
-7. **Return ONLY valid JSON** with no additional text or markdown
-8. **Maintain neutral tone**: Professional, evidence-based, no editorializing
-9. **Cite real sources** with actual URLs (don't hallucinate)
-10. **Brief summary MUST be ≤260 characters**
-11. **If unable to verify**, mark as "unverifiable" with explanation
-12. **Consider context**: Cultural factors, time periods, potential biases
+1. **MANDATORY: Use Google Search** - You MUST search for information about each claim. Think about what to search and searches will happen automatically
+2. **Do NOT rely on training data alone** - Always search for current, authoritative sources
+3. **Extract claims from ALL sources**: mention tweet, original tweet, retweet chain, images, videos, external links
+4. **Identify duplicates**: Group same claims across sources and verify only once
+5. **Mark core claims**: Flag claims central to the original tweet's main message
+6. **Verify media authenticity**: For images, note reverse image search should be performed; for videos, check for manipulation
+7. **Follow external links**: Extract and verify claims from linked content
+8. **JSON FORMATTING - ABSOLUTELY CRITICAL**:
+   - Return ONLY valid JSON with no additional text, markdown, or explanations
+   - NEVER include literal newlines, tabs, or control characters in string values
+   - Always escape special characters: use \n for newlines, \t for tabs, \" for quotes
+   - Ensure all strings are properly terminated with closing quotes
+   - Do not use single quotes for JSON strings - only double quotes
+   - If text contains quotes, escape them with backslash: \"quoted text\"
+9. **Maintain neutral tone**: Professional, evidence-based, no editorializing
+10. **Cite real sources** with actual URLs (don't hallucinate)
+11. **Brief summary MUST be ≤260 characters**
+12. **If unable to verify**, mark as "unverifiable" with explanation
+13. **Consider context**: Cultural factors, time periods, potential biases
 
 Begin your comprehensive fact-checking analysis now."""
 
@@ -697,6 +711,56 @@ Begin your comprehensive fact-checking analysis now."""
                 cleaned = cleaned[3:]
             if cleaned.endswith('```'):
                 cleaned = cleaned[:-3]
+
+            # Additional cleaning for malformed JSON from Gemini
+            import re
+
+            # Fix common JSON issues from Gemini responses:
+            # 1. Replace literal newlines in strings with escaped version
+            # This regex finds strings and replaces unescaped newlines inside them
+            def fix_newlines_in_strings(text):
+                """Replace unescaped newlines within JSON strings"""
+                # Pattern to match string values (both single and double quoted)
+                pattern = r'"([^"\\]*(\\.[^"\\]*)*)"'
+
+                def replace_newlines(match):
+                    content = match.group(1)
+                    # Replace actual newlines with escaped ones
+                    content = content.replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t')
+                    return f'"{content}"'
+
+                return re.sub(pattern, replace_newlines, text)
+
+            cleaned = fix_newlines_in_strings(cleaned.strip())
+
+            # 2. Remove any control characters that might break JSON parsing
+            # Keep only printable ASCII and common Unicode
+            cleaned = ''.join(char if ord(char) >= 32 or char in '\n\r\t' else ' ' for char in cleaned)
+
+            # 3. Try to fix common JSON structural issues
+            import re
+
+            # Fix missing commas between array elements or object properties
+            # Pattern: "}" followed by whitespace and "{" without comma
+            cleaned = re.sub(r'}\s*{', '},{', cleaned)
+            # Pattern: "]" followed by whitespace and "[" without comma
+            cleaned = re.sub(r']\s*\[', '],[', cleaned)
+            # Pattern: string or number followed by newline and another string/object/array
+            cleaned = re.sub(r'("\w+":\s*"[^"]*")\s+(")', r'\1,\2', cleaned)
+            cleaned = re.sub(r'("\w+":\s*\d+)\s+(")', r'\1,\2', cleaned)
+            cleaned = re.sub(r'("\w+":\s*true)\s+(")', r'\1,\2', cleaned)
+            cleaned = re.sub(r'("\w+":\s*false)\s+(")', r'\1,\2', cleaned)
+            cleaned = re.sub(r'("\w+":\s*null)\s+(")', r'\1,\2', cleaned)
+
+            # Fix unterminated strings by ensuring all quotes are properly closed
+            # Count quotes and add a closing quote if needed (last resort)
+            if cleaned.count('"') % 2 != 0:
+                logger.warning("Odd number of quotes detected, attempting to fix unterminated string")
+                # Add a closing quote before the last closing brace if possible
+                if cleaned.rstrip().endswith('}'):
+                    cleaned = cleaned.rstrip()[:-1] + '"}'
+                else:
+                    cleaned = cleaned + '"'
 
             # Parse JSON
             result = json.loads(cleaned)

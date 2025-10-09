@@ -200,7 +200,7 @@ class FCGGeminiService(BaseFCGService):
 
         except Exception as e:
             logger.error(f"Error processing document {document.session_id}: {e}", exc_info=True)
-            return None, None
+            raise  # Re-raise exception so base service can mark as failed
 
     def _parse_stories(self, stories_data: Dict[str, Any]) -> Optional[Stories]:
         """
@@ -295,6 +295,7 @@ class FCGGeminiService(BaseFCGService):
                 brief_summary=brief_summary,
                 detailed_assessment=assessment_data.get('detailed_assessment', ''),
                 confidence_level=confidence_level,
+                red_flags=assessment_data.get('red_flags', []),  # Include the red_flags array
                 graphic_data=assessment_data.get('graphic_data'),
                 key_findings=assessment_data.get('key_findings', []),
                 grounding_metadata=assessment_data.get('grounding_metadata')
