@@ -701,6 +701,13 @@ Begin your comprehensive fact-checking analysis now."""
             Parsed JSON dict with grounding information
         """
         try:
+            # Handle None or empty response (Gemini API issue - retryable)
+            if response_text is None:
+                raise ValueError("Gemini API returned empty response (response.text is None) - API may be overloaded or experiencing issues")
+
+            if not response_text or not response_text.strip():
+                raise ValueError("Gemini API returned empty response (empty string) - API may be overloaded or experiencing issues")
+
             # Clean response
             cleaned = response_text.strip()
 
@@ -898,6 +905,46 @@ Begin your comprehensive fact-checking analysis now."""
                 'extraction_error': str(e)
             }
 
+    async def _download_image_from_url(self, image_url: str, output_dir: str = './temp_images') -> Optional[str]:
+        """
+        Download image from URL.
+        Returns path to downloaded image file, or None if failed.
+        """
+        try:
+            import aiohttp
+            import os
+            from urllib.parse import urlparse
+            from pathlib import Path
+
+            # Create output directory if it doesn't exist
+            os.makedirs(output_dir, exist_ok=True)
+
+            # Extract filename from URL
+            parsed_url = urlparse(image_url)
+            filename = Path(parsed_url.path).name or 'image.jpg'
+
+            # Ensure we have a valid image extension
+            if not any(filename.lower().endswith(ext) for ext in ['.jpg', '.jpeg', '.png', '.gif', '.webp']):
+                filename += '.jpg'
+
+            output_path = os.path.join(output_dir, filename)
+
+            # Download image
+            async with aiohttp.ClientSession() as session:
+                async with session.get(image_url) as response:
+                    if response.status == 200:
+                        with open(output_path, 'wb') as f:
+                            f.write(await response.read())
+                        logger.info(f"✅ Downloaded image: {output_path}")
+                        return output_path
+                    else:
+                        logger.error(f"Failed to download image (HTTP {response.status}): {image_url}")
+                        return None
+
+        except Exception as e:
+            logger.error(f"Error downloading image from {image_url}: {e}")
+            return None
+
     async def _download_video_from_tweet(self, tweet_url: str, output_dir: str = './temp_videos') -> Optional[str]:
         """
         Download video from tweet URL using yt-dlp.
@@ -957,47 +1004,90 @@ Begin your comprehensive fact-checking analysis now."""
         content_parts = [types.Part.from_text(text=prompt)]
 
         if verification_content:
-            content_summary = verification_content.get('content_summary', {})
-            has_videos = content_summary.get('has_videos', False)
-            has_images = content_summary.get('has_images', False)
+            all_media = verification_content.get('all_media', [])
 
-            # If tweet has videos, download using yt-dlp
-            if has_videos:
-                original_tweet = verification_content.get('original_tweet', {})
-                tweet_url = original_tweet.get('tweet_url')
+            if all_media:
+                logger.info(f"  📸 Processing {len(all_media)} media items for multimodal analysis")
 
-                # Fallback: construct URL from tweet_id and author_username (for old documents)
-                if not tweet_url:
-                    tweet_id = original_tweet.get('tweet_id')
-                    author_username = original_tweet.get('author_username')
-                    if tweet_id and author_username and author_username != 'unknown':
-                        tweet_url = f"https://x.com/{author_username}/status/{tweet_id}"
-                        logger.info(f"  🔗 Constructed tweet URL from ID: {tweet_url}")
+                # Process each media item (images and videos)
+                for i, media_item in enumerate(all_media, 1):
+                    media_type = media_item.get('media_type')
 
-                if tweet_url:
-                    logger.info(f"  🎥 Downloading video from tweet: {tweet_url}")
-                    video_path = await self._download_video_from_tweet(tweet_url)
+                    try:
+                        if media_type == 'photo':
+                            # Download and upload image
+                            image_url = media_item.get('url')
+                            if not image_url:
+                                logger.warning(f"  ⚠️  Media {i}: No URL found for image")
+                                continue
 
-                    if video_path:
-                        try:
-                            # Upload video file to Gemini
-                            uploaded_file = await self.client.aio.files.upload(path=video_path)
-                            content_parts.append(types.Part.from_uri(
-                                file_uri=uploaded_file.uri,
-                                mime_type='video/mp4'
-                            ))
-                            logger.info(f"  ✅ Video uploaded to Gemini for analysis")
+                            logger.info(f"  🖼️  Media {i}: Downloading image from {image_url[:80]}...")
+                            image_path = await self._download_image_from_url(image_url)
 
-                            # Clean up downloaded file
-                            import os
-                            if os.path.exists(video_path):
-                                os.remove(video_path)
-                                logger.debug(f"  🗑️  Cleaned up temporary video file")
+                            if image_path:
+                                # Determine MIME type from file extension
+                                import os
+                                ext = os.path.splitext(image_path)[1].lower()
+                                mime_type_map = {
+                                    '.jpg': 'image/jpeg',
+                                    '.jpeg': 'image/jpeg',
+                                    '.png': 'image/png',
+                                    '.gif': 'image/gif',
+                                    '.webp': 'image/webp'
+                                }
+                                mime_type = mime_type_map.get(ext, 'image/jpeg')
 
-                        except Exception as e:
-                            logger.error(f"Error uploading video to Gemini: {e}")
-                    else:
-                        logger.warning(f"  ⚠️  Video download failed, proceeding with text-only analysis")
+                                # Upload image to Gemini
+                                uploaded_file = await self.client.aio.files.upload(path=image_path)
+                                content_parts.append(types.Part.from_uri(
+                                    file_uri=uploaded_file.uri,
+                                    mime_type=mime_type
+                                ))
+                                logger.info(f"  ✅ Media {i}: Image uploaded to Gemini for analysis")
+
+                                # Clean up downloaded file
+                                if os.path.exists(image_path):
+                                    os.remove(image_path)
+                                    logger.debug(f"  🗑️  Cleaned up temporary image file")
+                            else:
+                                logger.warning(f"  ⚠️  Media {i}: Image download failed, skipping")
+
+                        elif media_type in ['video', 'animated_gif']:
+                            # Download and upload video using yt-dlp
+                            # We need the tweet URL to download with yt-dlp
+                            source_tweet_id = media_item.get('source_tweet_id')
+                            source_author = media_item.get('source_author')
+
+                            if not source_tweet_id or not source_author:
+                                logger.warning(f"  ⚠️  Media {i}: Missing tweet ID or author for video")
+                                continue
+
+                            tweet_url = f"https://x.com/{source_author}/status/{source_tweet_id}"
+                            logger.info(f"  🎥 Media {i}: Downloading video from tweet: {tweet_url}")
+                            video_path = await self._download_video_from_tweet(tweet_url)
+
+                            if video_path:
+                                # Upload video to Gemini
+                                uploaded_file = await self.client.aio.files.upload(path=video_path)
+                                content_parts.append(types.Part.from_uri(
+                                    file_uri=uploaded_file.uri,
+                                    mime_type='video/mp4'
+                                ))
+                                logger.info(f"  ✅ Media {i}: Video uploaded to Gemini for analysis")
+
+                                # Clean up downloaded file
+                                import os
+                                if os.path.exists(video_path):
+                                    os.remove(video_path)
+                                    logger.debug(f"  🗑️  Cleaned up temporary video file")
+                            else:
+                                logger.warning(f"  ⚠️  Media {i}: Video download failed, skipping")
+
+                    except Exception as e:
+                        logger.error(f"  ❌ Media {i}: Error processing {media_type}: {e}")
+                        continue
+
+                logger.info(f"  📊 Multimodal content built: {len(content_parts)} parts (1 text + {len(content_parts)-1} media)")
 
         # Use basic Google Search grounding (always enabled)
         # Note: dynamic_threshold only works with google_search_retrieval (Vertex AI)

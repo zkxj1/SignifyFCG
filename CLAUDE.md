@@ -41,18 +41,58 @@ This ensures consistent access to both Context7 and MongoDB MCP functionality fo
 - This project contains FCG (Fact-Checking Gateway) services for Gemini and XBot integration
 - **ALWAYS check README.md** before making infrastructure or deployment changes
 
-## Video Processing Architecture
+## Multimodal Media Processing Architecture (v1.4.0)
 
+### Image Processing (NEW - v1.4.0)
+**Correct Approach (Direct Download):**
+1. X Bot extracts image URLs from Twitter API media attachments
+2. Stores complete image metadata in `verification_content.all_media` array:
+   ```python
+   {
+       'media_type': 'photo',
+       'url': 'https://pbs.twimg.com/media/...',
+       'width': 1200,
+       'height': 675,
+       'source_tweet_id': '123456',
+       'source_author': 'username'
+   }
+   ```
+3. Gemini service downloads images using aiohttp from direct URLs
+4. Images uploaded to Gemini API for multimodal analysis
+5. Temporary image files deleted after upload
+
+**Implementation:**
+- `services/x_mention_bot.py`:
+  - `_extract_media_data()`: Extracts complete media metadata
+  - `_detect_media_types()`: Detects media presence flags
+- `services/gemini_prompt_engine.py`:
+  - `_download_image_from_url()`: Downloads images via aiohttp
+  - `_make_grounding_request()`: Processes `all_media` array and uploads to Gemini
+
+### Video Processing (ENHANCED - v1.4.0)
 **Correct Approach (yt-dlp):**
-1. X Bot detects IF video exists (has_videos: true/false), stores tweet URL
-2. Gemini service downloads video from tweet URL using yt-dlp
-3. Video file uploaded to Gemini for multimodal analysis
-4. Temporary video file deleted after upload
+1. X Bot detects IF video exists (has_videos: true/false)
+2. Stores complete video metadata in `verification_content.all_media` array:
+   ```python
+   {
+       'media_type': 'video',
+       'preview_image_url': 'https://pbs.twimg.com/...',
+       'duration_ms': 12000,
+       'width': 1920,
+       'height': 1080,
+       'source_tweet_id': '123456',
+       'source_author': 'username'
+   }
+   ```
+3. Gemini service constructs tweet URL from source info
+4. Downloads video using yt-dlp (handles all Twitter video formats)
+5. Video uploaded to Gemini for multimodal analysis
+6. Temporary video file deleted after upload
 
 **Do NOT:**
 - Extract video URLs from Twitter API responses (fragile, breaks easily)
 - Attempt complex media variant extraction from Twitter API
-- Store video URLs in MongoDB (unnecessary)
+- Store video URLs in MongoDB (unnecessary - yt-dlp handles resolution)
 
 **yt-dlp Benefits:**
 - Universal downloader (1000+ platforms: Twitter, YouTube, TikTok, Instagram)
@@ -61,9 +101,40 @@ This ensures consistent access to both Context7 and MongoDB MCP functionality fo
 - Proven approach from Signify 2.0
 
 **Implementation:**
-- `services/x_mention_bot.py`: `_detect_media_types()` method
-- `services/gemini_prompt_engine.py`: `_download_video_from_tweet()` method
-- `requirements.txt`: `yt-dlp>=2024.0.0`
+- `services/x_mention_bot.py`: `_extract_media_data()` method
+- `services/gemini_prompt_engine.py`:
+  - `_download_video_from_tweet()`: yt-dlp video download
+  - `_make_grounding_request()`: Multimodal content builder
+- `requirements.txt`: `yt-dlp>=2024.0.0`, `aiohttp>=3.9.0`
+
+### URL Resolution (FIXED - v1.4.0)
+**t.co Shortened URL Resolution:**
+1. X Bot extracts `expanded_url` from Twitter API (NOT t.co shortlink)
+2. Stores both `url` and `expanded_url` fields for compatibility
+3. Includes `unwound_url` if available (final destination)
+4. Gemini receives actual destination URL for verification
+
+**External Links Structure:**
+```python
+'all_external_links': [
+    {
+        'url': 'https://actualwebsite.com/article',
+        'expanded_url': 'https://actualwebsite.com/article',  # NOT t.co!
+        'display_url': 'actualwebsite.com/article',
+        'unwound_url': 'https://realurl.com/page',
+        'title': 'Article Title',
+        'description': 'Preview text',
+        'source_tweet_id': '123456',
+        'source_author': 'username'
+    }
+]
+```
+
+**Implementation:**
+- `services/x_mention_bot.py`:
+  - `_extract_urls()`: Gets `expanded_url` from Twitter API
+  - `_build_external_links_array()`: Stores both `url` and `expanded_url`
+- Fix: Field name mismatch resolved (prompt expected `expanded_url`)
 
 ## Service Management
 

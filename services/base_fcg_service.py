@@ -23,6 +23,7 @@ from models.fcg_schemas import (
     FCGDocument, ProcessingStatus, Stories, Assessment,
     COLLECTION_NAME, INDEXES
 )
+from services.retry_handler import RetryHandler
 
 # Configure logging
 logging.basicConfig(
@@ -138,6 +139,7 @@ class BaseFCGService(ABC):
     def _claim_documents(self) -> List[Dict]:
         """
         Atomically claim documents for processing using findOneAndUpdate.
+        Includes both new documents and documents ready for retry.
 
         Returns:
             List of claimed documents
@@ -147,10 +149,26 @@ class BaseFCGService(ABC):
         for _ in range(self.batch_size):
             try:
                 # Atomically claim one document
+                # Claim documents that are:
+                # 1. Status = 'new' OR
+                # 2. Status = 'pending_retry' AND next_retry_at <= now
                 document = self.collection.find_one_and_update(
                     {
-                        'processing_status': ProcessingStatus.NEW.value,
-                        'locked': False
+                        '$and': [
+                            {'locked': False},
+                            {
+                                '$or': [
+                                    {'processing_status': ProcessingStatus.NEW.value},
+                                    {
+                                        'processing_status': ProcessingStatus.PENDING_RETRY.value,
+                                        '$or': [
+                                            {'next_retry_at': {'$lte': datetime.utcnow()}},
+                                            {'next_retry_at': None}  # Fallback for documents without retry time set
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
                     },
                     {
                         '$set': {
@@ -181,28 +199,43 @@ class BaseFCGService(ABC):
     def _release_stuck_documents(self):
         """
         Release documents that have been locked for too long.
+        Preserves retry status for documents in retry flow.
         """
         try:
             timeout_threshold = datetime.utcnow() - timedelta(minutes=self.lock_timeout_minutes)
 
-            result = self.collection.update_many(
-                {
-                    'locked': True,
-                    'locked_at': {'$lt': timeout_threshold}
-                },
-                {
-                    '$set': {
-                        'locked': False,
-                        'locked_by': None,
-                        'locked_at': None,
-                        'processing_status': ProcessingStatus.NEW.value,
-                        'error_message': 'Released due to timeout'
-                    }
-                }
-            )
+            # Find stuck documents to determine their original status
+            stuck_docs = self.collection.find({
+                'locked': True,
+                'locked_at': {'$lt': timeout_threshold}
+            })
 
-            if result.modified_count > 0:
-                logger.warning(f"Released {result.modified_count} stuck documents")
+            for doc in stuck_docs:
+                session_id = doc.get('session_id')
+                retry_count = doc.get('retry_count', 0)
+
+                # Determine target status based on retry state
+                if retry_count > 0:
+                    # Document was being retried - set back to pending_retry
+                    target_status = ProcessingStatus.PENDING_RETRY.value
+                    logger.warning(f"Releasing stuck document {session_id} back to pending_retry (retry {retry_count})")
+                else:
+                    # New document - set back to new
+                    target_status = ProcessingStatus.NEW.value
+                    logger.warning(f"Releasing stuck document {session_id} back to new")
+
+                self.collection.update_one(
+                    {'session_id': session_id},
+                    {
+                        '$set': {
+                            'locked': False,
+                            'locked_by': None,
+                            'locked_at': None,
+                            'processing_status': target_status,
+                            'error_message': f'Released due to timeout (lock held > {self.lock_timeout_minutes} min)'
+                        }
+                    }
+                )
 
         except Exception as e:
             logger.error(f"Error releasing stuck documents: {e}")
@@ -277,30 +310,108 @@ class BaseFCGService(ABC):
         except Exception as e:
             logger.error(f"Error processing document {session_id}: {e}", exc_info=True)
 
-            # Atomically update error status only if we still own the lock
-            result = self.collection.update_one(
-                {
-                    'session_id': session_id,
-                    'locked_by': self.instance_id  # Ensure we still own the lock
-                },
-                {
-                    '$set': {
-                        'processing_status': ProcessingStatus.ERROR.value,
-                        'error_message': str(e),
-                        'error_details': {
-                            'service': self.service_name,
-                            'instance': self.instance_id,
-                            'timestamp': datetime.utcnow()
-                        },
-                        'locked': False,
-                        'locked_by': None,
-                        'locked_at': None
-                    }
-                }
-            )
+            # Fetch current document state for retry tracking
+            current_doc = self.collection.find_one({'session_id': session_id})
+            if not current_doc:
+                logger.error(f"❌ Document {session_id} not found during error handling")
+                raise
 
-            if result.matched_count == 0:
-                logger.warning(f"⚠️ Document {session_id} was released/reclaimed - error not recorded")
+            error_message = str(e)
+            retry_count = current_doc.get('retry_count', 0)
+            max_retries = current_doc.get('max_retries', 3)
+            retry_history = current_doc.get('retry_history', [])
+
+            # Check if error is retryable and we haven't exceeded max retries
+            should_retry = RetryHandler.should_retry(error_message, retry_count, max_retries)
+
+            if should_retry:
+                # Calculate next retry time with exponential backoff
+                next_retry_at, delay_seconds = RetryHandler.calculate_next_retry(retry_count, max_retries)
+
+                # Create retry history entry
+                retry_entry = RetryHandler.create_retry_entry(
+                    retry_count=retry_count + 1,
+                    error_message=error_message,
+                    error_details={
+                        'service': self.service_name,
+                        'instance': self.instance_id,
+                        'timestamp': datetime.utcnow()
+                    }
+                )
+
+                logger.warning(
+                    f"🔄 Retryable error for {session_id}: "
+                    f"Retry {retry_count + 1}/{max_retries} scheduled in {delay_seconds}s"
+                )
+
+                # Update document with retry status
+                update_data = {
+                    'processing_status': ProcessingStatus.PENDING_RETRY.value,
+                    'retry_count': retry_count + 1,
+                    'next_retry_at': next_retry_at,
+                    'error_message': error_message,
+                    'error_details': {
+                        'service': self.service_name,
+                        'instance': self.instance_id,
+                        'timestamp': datetime.utcnow(),
+                        'retryable': True,
+                        'next_retry_at': next_retry_at,
+                        'delay_seconds': delay_seconds
+                    },
+                    'locked': False,
+                    'locked_by': None,
+                    'locked_at': None,
+                    'updated_at': datetime.utcnow()
+                }
+
+                # Add retry entry to history
+                self.collection.update_one(
+                    {
+                        'session_id': session_id,
+                        'locked_by': self.instance_id
+                    },
+                    {
+                        '$set': update_data,
+                        '$push': {'retry_history': retry_entry}
+                    }
+                )
+
+            else:
+                # Permanent error or max retries exceeded
+                reason = "max retries exceeded" if retry_count >= max_retries else "permanent error"
+                logger.error(f"❌ Permanent failure for {session_id}: {reason}")
+
+                if retry_history:
+                    logger.info(RetryHandler.format_retry_summary(retry_history))
+
+                # Atomically update error status only if we still own the lock
+                result = self.collection.update_one(
+                    {
+                        'session_id': session_id,
+                        'locked_by': self.instance_id  # Ensure we still own the lock
+                    },
+                    {
+                        '$set': {
+                            'processing_status': ProcessingStatus.ERROR.value,
+                            'error_message': error_message,
+                            'error_details': {
+                                'service': self.service_name,
+                                'instance': self.instance_id,
+                                'timestamp': datetime.utcnow(),
+                                'retryable': False,
+                                'reason': reason,
+                                'total_attempts': retry_count + 1
+                            },
+                            'locked': False,
+                            'locked_by': None,
+                            'locked_at': None,
+                            'updated_at': datetime.utcnow()
+                        }
+                    }
+                )
+
+                if result.matched_count == 0:
+                    logger.warning(f"⚠️ Document {session_id} was released/reclaimed - error not recorded")
 
             raise
 

@@ -81,6 +81,10 @@ class XMentionBot:
         self.related_tweets_fetched = 0
         self.rate_limited_users = 0
 
+        # Rate limit tracking
+        self.rate_limited_until = None
+        self.consecutive_errors = 0
+
         logger.info(f"X Mention Bot initialized for @{self.bot_username}")
         logger.info(f"Bot User ID: {self.bot_user_id}")
         if self.test_mode:
@@ -296,12 +300,85 @@ class XMentionBot:
             'total_media_items': media_count
         }
 
+    def _extract_media_data(self, tweet, includes: Dict, source_tweet_id: str, source_author: str) -> List[Dict]:
+        """
+        Extract complete media data (URLs, types, metadata) from a tweet.
+        Returns array of media objects ready for Gemini multimodal analysis.
+
+        Args:
+            tweet: Tweet object with attachments
+            includes: Response includes with media data
+            source_tweet_id: ID of the tweet containing this media
+            source_author: Username of tweet author
+
+        Returns:
+            List of media objects with structure:
+            {
+                'media_type': 'photo'|'video'|'animated_gif',
+                'url': 'https://...',  # For photos
+                'preview_image_url': 'https://...',  # For videos
+                'duration_ms': 12000,  # For videos
+                'source_tweet_id': '123',
+                'source_author': 'username'
+            }
+        """
+        media_items = []
+
+        if not includes or 'media' not in includes:
+            return media_items
+
+        if not hasattr(tweet, 'attachments') or not tweet.attachments:
+            return media_items
+
+        media_keys = tweet.attachments.get('media_keys', [])
+        for media_key in media_keys:
+            for media in includes['media']:
+                if media.media_key == media_key:
+                    media_obj = {
+                        'media_type': media.type,
+                        'source_tweet_id': source_tweet_id,
+                        'source_author': source_author
+                    }
+
+                    if media.type == 'photo':
+                        # For images, extract direct URL
+                        media_obj['url'] = media.url if hasattr(media, 'url') else None
+                        media_obj['width'] = getattr(media, 'width', None)
+                        media_obj['height'] = getattr(media, 'height', None)
+
+                    elif media.type in ['video', 'animated_gif']:
+                        # For videos, extract preview image and metadata
+                        # (yt-dlp will download the actual video later)
+                        media_obj['preview_image_url'] = getattr(media, 'preview_image_url', None)
+                        media_obj['duration_ms'] = getattr(media, 'duration_ms', None)
+                        media_obj['width'] = getattr(media, 'width', None)
+                        media_obj['height'] = getattr(media, 'height', None)
+
+                        # Also store best video variant URL for reference
+                        if hasattr(media, 'variants'):
+                            best_variant = None
+                            for variant in media.variants:
+                                if getattr(variant, 'content_type', '') == 'video/mp4':
+                                    bit_rate = getattr(variant, 'bit_rate', 0)
+                                    if not best_variant or bit_rate > best_variant.get('bit_rate', 0):
+                                        best_variant = {'url': variant.url, 'bit_rate': bit_rate}
+                            if best_variant:
+                                media_obj['url'] = best_variant['url']
+
+                    # Only add if we got a URL
+                    if media_obj.get('url') or media_obj.get('preview_image_url'):
+                        media_items.append(media_obj)
+
+        return media_items
+
     def _build_external_links_array(self, embedded_urls: List[Dict]) -> List[Dict]:
-        """Build standardized external links array"""
+        """Build standardized external links array with all URL fields"""
         return [
             {
-                'url': url.get('url') if isinstance(url, dict) else url,
+                'url': url.get('url') if isinstance(url, dict) else url,  # The expanded URL (from _extract_urls)
+                'expanded_url': url.get('url') if isinstance(url, dict) else url,  # Alias for Gemini prompt
                 'display_url': url.get('display_url') if isinstance(url, dict) else None,
+                'unwound_url': url.get('unwound_url') if isinstance(url, dict) else None,
                 'title': url.get('title') if isinstance(url, dict) else None,
                 'description': url.get('description') if isinstance(url, dict) else None
             }
@@ -526,7 +603,7 @@ class XMentionBot:
         return related_tweets
 
     async def poll_mentions(self) -> List[Dict]:
-        """Poll X for new mentions using get_users_mentions (notifications timeline)"""
+        """Poll X for new mentions using search_recent_tweets for better rate limits"""
         try:
             # TEST MODE: Fetch specific mention by ID
             if self.test_mode and self.test_mention_id:
@@ -547,11 +624,14 @@ class XMentionBot:
                 else:
                     return []
             else:
-                # NORMAL MODE: Get mentions from notifications timeline
-                # IMPORTANT: Use expansions to get all data in ONE API call
+                # NORMAL MODE: Use search_recent_tweets for better rate limits (180-450 req/15min vs 75)
+                # This is the BULLETPROOF approach from Signify_2_0
+                query = f"@{self.bot_username} -is:retweet"
+
+                # Build parameters for search
                 params = {
-                    'id': self.bot_user_id,
-                    'max_results': 100,  # Get as many as possible (max 100 per request)
+                    'query': query,
+                    'max_results': 10,  # Conservative to avoid rate limits
                     'tweet_fields': ['id', 'text', 'author_id', 'created_at', 'conversation_id',
                                    'referenced_tweets', 'attachments', 'entities'],
                     'expansions': [
@@ -565,14 +645,14 @@ class XMentionBot:
                     'media_fields': ['url', 'type', 'duration_ms', 'height', 'width', 'preview_image_url', 'variants']
                 }
 
-                # Smart polling: Use since_id if MongoDB has mentions, otherwise pull ALL
+                # Smart polling: Use since_id if MongoDB has mentions, otherwise pull recent
                 if self.last_mention_id:
                     params['since_id'] = self.last_mention_id
-                    logger.debug(f"Polling for mentions since ID: {self.last_mention_id}")
+                    logger.debug(f"Searching for mentions since ID: {self.last_mention_id}")
                 else:
-                    logger.info("First poll - pulling all available mentions from timeline")
+                    logger.info("First poll - searching recent mentions (last 7 days)")
 
-                response = self.client.get_users_mentions(**params)
+                response = self.client.search_recent_tweets(**params)
 
                 if not response.data:
                     logger.info("No new mentions found")
@@ -581,7 +661,7 @@ class XMentionBot:
                 mentions_data = response.data
                 includes = response.includes if hasattr(response, 'includes') else {}
 
-            logger.info(f"Found {len(mentions_data)} mention(s) from notifications timeline")
+            logger.info(f"Found {len(mentions_data)} mention(s) from search API")
 
             # Process mentions
             processed_mentions = []
@@ -647,6 +727,16 @@ class XMentionBot:
 
             return processed_mentions
 
+        except tweepy.errors.TooManyRequests as e:
+            # Handle rate limit specifically
+            reset_time = int(e.response.headers.get('x-rate-limit-reset', 0))
+            if reset_time:
+                wait_time = max(reset_time - datetime.utcnow().timestamp(), 60)
+                logger.warning(f"Rate limited on search API. Waiting {wait_time:.0f}s until reset")
+            else:
+                wait_time = 900  # Default 15 minutes if no reset header
+                logger.warning(f"Rate limited on search API. Waiting {wait_time}s (default)")
+            return []
         except Exception as e:
             logger.error(f"Error polling mentions: {e}")
             return []
@@ -757,15 +847,46 @@ class XMentionBot:
             timestamp = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
             session_id = f"{tweet.id}_{timestamp}"
 
-            # Detect media in original tweet (for yt-dlp download later)
+            # Extract media data from original tweet (images + videos)
             includes = mention_data.get('includes', {})
+            all_media = []
+
+            # Determine which tweet has the content to verify
+            content_tweet = referenced_tweet if referenced_tweet else tweet if not tweet.referenced_tweets else None
+
+            if content_tweet:
+                # Extract complete media data (URLs, types, metadata)
+                all_media = self._extract_media_data(
+                    content_tweet,
+                    includes,
+                    source_tweet_id=original_tweet_id,
+                    source_author=original_author_username
+                )
+
+                if all_media:
+                    logger.info(f"  📸 Extracted {len(all_media)} media items from original tweet:")
+                    for i, media in enumerate(all_media, 1):
+                        media_type = media.get('media_type')
+                        if media_type == 'photo':
+                            logger.info(f"    {i}. Image: {media.get('url', 'N/A')[:80]}...")
+                        elif media_type in ['video', 'animated_gif']:
+                            duration = media.get('duration_ms', 0) / 1000 if media.get('duration_ms') else 0
+                            logger.info(f"    {i}. Video ({duration:.1f}s): {media.get('preview_image_url', 'N/A')[:80]}...")
+
+            # Detect media types for summary flags
             media_detection = {}
-            if referenced_tweet:
-                media_detection = self._detect_media_types(referenced_tweet, includes)
-            elif not tweet.referenced_tweets:
-                media_detection = self._detect_media_types(tweet, includes)
+            if content_tweet:
+                media_detection = self._detect_media_types(content_tweet, includes)
             else:
                 media_detection = {'has_images': False, 'has_videos': False, 'total_media_items': 0}
+
+            # Build external links array with source information
+            external_links_with_source = []
+            for link in self._build_external_links_array(embedded_urls):
+                link_with_source = link.copy()
+                link_with_source['source_tweet_id'] = original_tweet_id
+                link_with_source['source_author'] = original_author_username
+                external_links_with_source.append(link_with_source)
 
             # Build verification_content structure
             verification_content = {
@@ -784,7 +905,8 @@ class XMentionBot:
                     'created_at': referenced_tweet.created_at.isoformat() if referenced_tweet and hasattr(referenced_tweet, 'created_at') else None
                 },
                 'retweet_chain': related_tweets,
-                'all_external_links': self._build_external_links_array(embedded_urls),
+                'all_media': all_media,  # ✅ Complete media data for multimodal verification
+                'all_external_links': external_links_with_source,  # ✅ Complete link data with expanded URLs
                 'content_summary': {
                     'has_images': media_detection.get('has_images', False),
                     'has_videos': media_detection.get('has_videos', False),
@@ -854,12 +976,28 @@ class XMentionBot:
         logger.info("  NO verification, NO decision making")
         logger.info("=" * 60)
 
-        poll_interval = int(os.getenv('POLL_INTERVAL', '30'))
+        base_poll_interval = int(os.getenv('POLL_INTERVAL', '30'))
+        current_poll_interval = base_poll_interval
 
         while True:
             try:
+                # Check if we're rate limited
+                if self.rate_limited_until:
+                    wait_time = (self.rate_limited_until - datetime.utcnow()).total_seconds()
+                    if wait_time > 0:
+                        logger.info(f"⏳ Rate limited. Waiting {wait_time:.0f}s until reset")
+                        await asyncio.sleep(wait_time + 5)  # Add 5s buffer
+                        self.rate_limited_until = None
+                        self.consecutive_errors = 0
+                        current_poll_interval = base_poll_interval
+
                 # Poll for new mentions
                 mentions = await self.poll_mentions()
+
+                # If we got mentions, reset error counter
+                if mentions:
+                    self.consecutive_errors = 0
+                    current_poll_interval = base_poll_interval
 
                 # Create pipeline documents
                 for mention_data in mentions:
@@ -881,15 +1019,35 @@ class XMentionBot:
                     logger.info(f"   Related tweets fetched: {self.related_tweets_fetched}")
                     logger.info(f"   Rate limited users: {self.rate_limited_users}")
 
+                # Adaptive wait based on activity
+                if not mentions and self.consecutive_errors == 0:
+                    # No mentions found, gradually increase poll interval
+                    current_poll_interval = min(current_poll_interval * 1.5, 300)  # Max 5 minutes
+                    logger.debug(f"No mentions. Increasing poll interval to {current_poll_interval}s")
+
                 # Wait before next poll
-                await asyncio.sleep(poll_interval)
+                await asyncio.sleep(current_poll_interval)
 
             except KeyboardInterrupt:
                 logger.info("Received shutdown signal")
                 break
+            except tweepy.errors.TooManyRequests as e:
+                # Handle rate limit at main loop level
+                self.consecutive_errors += 1
+                reset_time = int(e.response.headers.get('x-rate-limit-reset', 0))
+                if reset_time:
+                    self.rate_limited_until = datetime.fromtimestamp(reset_time)
+                    wait_time = (self.rate_limited_until - datetime.utcnow()).total_seconds()
+                    logger.warning(f"⚠️ Rate limited. Will resume at {self.rate_limited_until.strftime('%H:%M:%S')} ({wait_time:.0f}s)")
+                else:
+                    wait_time = min(900 * (2 ** self.consecutive_errors), 3600)  # Exponential backoff, max 1 hour
+                    logger.warning(f"⚠️ Rate limited. Waiting {wait_time}s (exponential backoff)")
+                    await asyncio.sleep(wait_time)
             except Exception as e:
                 logger.error(f"Error in main loop: {e}", exc_info=True)
-                await asyncio.sleep(60)
+                self.consecutive_errors += 1
+                wait_time = min(60 * (2 ** self.consecutive_errors), 600)  # Exponential backoff, max 10 minutes
+                await asyncio.sleep(wait_time)
 
 
 async def main():

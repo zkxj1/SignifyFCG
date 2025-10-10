@@ -75,12 +75,21 @@ Signify_FCG/
 - **Test Mode**: Isolated testing with specific mentions without publishing
 - **One-Command Reset**: Clear pipeline and restart services instantly
 
-### 🚀 Comprehensive Multi-Source Verification (v1.2.0)
+### 🚀 Comprehensive Multi-Source Verification (v1.4.0)
 - **Text Verification**: Verifies original tweet + mention context + additional information
 - **Retweet Chains**: Follows and verifies retweet chains up to 3 levels deep
-- **Image Verification**: Extracts claims from images + notes for reverse image search
-- **Video/Audio Verification**: Extracts transcripts and verifies audiovisual content
-- **External Link Verification**: Follows links and verifies linked content
+- **✨ Image Verification (NEW)**: Downloads images and uploads to Gemini for multimodal analysis
+  - Extracts text and claims visible in images
+  - Performs visual analysis for manipulation detection
+  - Uploads images directly to Gemini API for AI-powered verification
+- **✨ Video/Audio Verification (Enhanced)**: Downloads videos using yt-dlp and analyzes with Gemini
+  - Supports Twitter videos, GIFs, and animated content
+  - Extracts visual and audio claims from video content
+  - Uploads videos to Gemini for multimodal verification
+- **✨ External Link Verification (Fixed)**: Properly resolves t.co shortened URLs
+  - Extracts expanded URLs from Twitter API (not t.co shortlinks)
+  - Follows actual destination URLs for content extraction
+  - Verifies claims from linked articles and websites
 - **Core vs Duplicate Claims**: Identifies and verifies unique claims only once
 - **Multi-Source Aggregation**: Collects data from mention + original + retweets + media + links
 - **Production Mode Control**: Safe default prevents accidental Twitter posting (PRODUCTION_MODE=false)
@@ -111,20 +120,37 @@ All in ONE service, ONE API call, ONE MongoDB collection!
 - Example: Tweet A → retweeted by Tweet B → retweeted by Tweet C → @SignifyNews tagged
 - Process: Follow chain back to original source, verify the root content
 
-**Scenario 3 - Tweet with Images**
+**Scenario 3 - Tweet with Images (v1.4.0 - ENHANCED)**
 - Verification Target: Images + original tweet text + mention context
 - Example: Tweet contains image with claims visible in the image
-- Process: Extract text/claims from image, note for reverse image search, verify authenticity and claims
+- Process:
+  1. X Bot detects image presence and extracts image URL from Twitter API
+  2. Gemini service downloads image from URL
+  3. Image uploaded directly to Gemini API for multimodal analysis
+  4. Gemini analyzes image content: extracts visible text, detects manipulation, verifies claims
+  5. Response includes image-based verification
 
-**Scenario 4 - Tweet with Video/Audio**
+**Scenario 4 - Tweet with Video/Audio (v1.4.0 - ENHANCED)**
 - Verification Target: Video/audio content + original tweet text + mention context
 - Example: Tweet contains video making claims
-- Process: Extract audio/visual claims (transcript), verify content hasn't been doctored
+- Process:
+  1. X Bot detects video presence and stores tweet URL
+  2. Gemini service downloads video using yt-dlp (universal downloader)
+  3. Video uploaded directly to Gemini API for multimodal analysis
+  4. Gemini analyzes audiovisual content: extracts speech, on-screen text, visual claims
+  5. Detects manipulation, deepfakes, or context misrepresentation
+  6. Response includes video-based verification
 
-**Scenario 5 - Tweet with External Links**
+**Scenario 5 - Tweet with External Links (v1.4.0 - FIXED)**
 - Verification Target: Linked content + original tweet text + mention context
-- Example: Tweet links to article or website
-- Process: Follow link, extract claims from linked content, verify those claims
+- Example: Tweet links to article or website (e.g., https://t.co/xyz123)
+- Process:
+  1. X Bot extracts `expanded_url` from Twitter API (resolves t.co shortlinks automatically)
+  2. Stores actual destination URL (e.g., https://actualwebsite.com/article)
+  3. Gemini receives full expanded URL for analysis
+  4. Gemini follows link, extracts claims from linked content
+  5. Verifies claims and assesses source credibility
+- **Fix (v1.4.0)**: Now properly resolves t.co URLs to their actual destinations
 
 **Core vs Duplicate Claims**
 - If the same claim appears in multiple sources (e.g., tweet text and image both say "X happened"), it's identified as duplicate
@@ -715,14 +741,32 @@ For issues or questions:
 
 ---
 
-**Version:** 1.3.0
-**Status:** Production Ready (with video support via yt-dlp)
+**Version:** 1.4.0
+**Status:** Production Ready (Full Multimodal Verification Active)
 **Last Updated:** October 9, 2025
 
 ## 📝 Version History
 
+### v1.4.0 (October 9, 2025) - MULTIMODAL VERIFICATION
+- ✅ **Image Verification (NEW)**: Full image download and upload to Gemini
+  - Downloads images from Twitter API URLs
+  - Uploads images directly to Gemini for multimodal analysis
+  - Gemini extracts text, detects manipulation, verifies image-based claims
+- ✅ **Video Verification (ENHANCED)**: Complete video analysis pipeline
+  - Downloads videos using yt-dlp from tweet URLs
+  - Uploads videos to Gemini for audiovisual analysis
+  - Supports Twitter videos, GIFs, and animated content
+- ✅ **t.co URL Resolution (FIXED)**: Properly resolves shortened URLs
+  - Extracts `expanded_url` from Twitter API (not t.co shortlinks)
+  - Stores actual destination URLs for Gemini verification
+  - Fixed field name mismatch preventing URL access
+- ✅ **Media Extraction Architecture**: Complete media data pipeline
+  - New `_extract_media_data()` method in X Bot
+  - Populates `verification_content.all_media` array with full metadata
+  - Includes source attribution for all media items
+
 ### v1.3.0 (October 9, 2025)
-- ✅ Added video fact-checking support using yt-dlp
+- ✅ Added video fact-checking support using yt-dlp (partial)
 - ✅ Simplified media detection in X Bot
 - ✅ Comprehensive service management documentation
 - ✅ Complete infrastructure and deployment guide

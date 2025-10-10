@@ -16,6 +16,7 @@ class ProcessingStatus(str, Enum):
     PROCESSING = "processing"
     COMPLETED = "completed"
     ERROR = "error"
+    PENDING_RETRY = "pending_retry"  # Waiting for retry after transient error
     PUBLISHED = "published"
 
 
@@ -137,6 +138,12 @@ class FCGDocument:
     locked_by: Optional[str] = None
     locked_at: Optional[datetime] = None
 
+    # Retry mechanism for transient errors
+    retry_count: int = 0
+    max_retries: int = 3
+    next_retry_at: Optional[datetime] = None
+    retry_history: List[Dict[str, Any]] = field(default_factory=list)
+
     def to_dict(self) -> Dict:
         """Convert to MongoDB-compatible dict"""
         data = {
@@ -162,7 +169,11 @@ class FCGDocument:
             'error_tracking': self.error_tracking,
             'locked': self.locked,
             'locked_by': self.locked_by,
-            'locked_at': self.locked_at
+            'locked_at': self.locked_at,
+            'retry_count': self.retry_count,
+            'max_retries': self.max_retries,
+            'next_retry_at': self.next_retry_at,
+            'retry_history': self.retry_history
         }
         return data
 
@@ -245,7 +256,11 @@ class FCGDocument:
             error_tracking=data.get('error_tracking', default_error_tracking),
             locked=data.get('locked', False),
             locked_by=data.get('locked_by'),
-            locked_at=data.get('locked_at')
+            locked_at=data.get('locked_at'),
+            retry_count=data.get('retry_count', 0),
+            max_retries=data.get('max_retries', 3),
+            next_retry_at=data.get('next_retry_at'),
+            retry_history=data.get('retry_history', [])
         )
 
 
@@ -301,6 +316,7 @@ INDEXES = [
     {'keys': [('updated_at', -1)]},  # For finding recently updated docs
     {'keys': [('locked', 1), ('processing_status', 1)]},  # For claiming documents
     {'keys': [('published_tweet_id', 1)]},  # For tracking published responses
+    {'keys': [('next_retry_at', 1), ('processing_status', 1)]},  # For retry scheduling
 ]
 
 
